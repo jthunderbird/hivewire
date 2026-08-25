@@ -491,3 +491,104 @@ func TestTaskTitleSkipsThePreambleAndBareHeadings(t *testing.T) {
 		}
 	}
 }
+
+func TestSettledAgentGoesLiveAgainWhenItResumes(t *testing.T) {
+	root := t.TempDir()
+	dir := sessionDir(t, root, "home-work-abc", "ses-parent")
+	path := subagent(t, dir, "Scout", "ses-child", "scout", "Audit the parser.")
+
+	// The idle fallback settles a subagent that goes quiet during a long tool
+	// call, but quiet is not finished: the pane must not stay grey while the
+	// agent's own transcript keeps arriving in it.
+	p := New(root, 40*time.Millisecond, time.Now().Add(-time.Minute))
+	if _, err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(60 * time.Millisecond)
+	settled, err := p.Poll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(settled) != 1 || settled[0].Agent.Status != model.StatusDone {
+		t.Fatalf("idle fallback did not settle the agent: %+v", settled)
+	}
+
+	appendLines(t, path, assistant("2026-08-12T03:33:40.000Z", `{"type":"text","text":"back to work"}`))
+	updates, err := p.Poll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 1 || updates[0].Agent.Status != model.StatusLive {
+		t.Fatalf("resumed agent = %+v", updates)
+	}
+	if got := kinds(updates[0].Events); !reflect.DeepEqual(got, []model.EventKind{model.EvStatus, model.EvText}) {
+		t.Fatalf("resume events = %v, want a status event ahead of the output", got)
+	}
+}
+
+func TestResumedAgentIsNotResettledByItsStaleHubJob(t *testing.T) {
+	root := t.TempDir()
+	dir := sessionDir(t, root, "home-work-abc", "ses-parent")
+	path := subagent(t, dir, "Scout", "ses-child", "scout", "Audit the parser.")
+
+	p := New(root, 0, time.Now().Add(-time.Minute))
+	if _, err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	appendLines(t, dir+".jsonl",
+		`{"type":"message","id":"h1","timestamp":"2026-08-12T03:33:34.000Z","message":{"role":"toolResult","toolName":"hub","content":[{"type":"text","text":"## Done (1)"}],"details":{"op":"wait","jobs":[{"id":"Scout","type":"task","status":"completed","label":"Audit the parser","durationMs":124891}]}}}`,
+	)
+	if updates, err := p.Poll(); err != nil || len(updates) != 1 || updates[0].Agent.Status != model.StatusDone {
+		t.Fatalf("hub job did not settle the agent: %+v, %v", updates, err)
+	}
+
+	appendLines(t, path, assistant("2026-08-12T03:33:40.000Z", `{"type":"text","text":"back to work"}`))
+	updates, err := p.Poll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 1 || updates[0].Agent.Status != model.StatusLive {
+		t.Fatalf("resumed agent = %+v", updates)
+	}
+	// The settled job record described the run that ended; leaving it in place
+	// would re-settle the agent on the very next tick.
+	if again, err := p.Poll(); err != nil || len(again) != 0 {
+		t.Fatalf("stale hub job re-settled the agent: %+v, %v", again, err)
+	}
+}
+
+func TestBacklogTranscriptThatKeepsWritingTakesALivePane(t *testing.T) {
+	root := t.TempDir()
+	dir := sessionDir(t, root, "home-work-abc", "ses-parent")
+	path := subagent(t, dir, "Scout", "ses-child", "scout", "Historical audit.")
+
+	// An agent that was mid-tool-call when hivewire started looks exactly like
+	// history: its file was last written seconds ago. The first line it writes
+	// afterwards proves otherwise.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New(root, 0, time.Now())
+	first, err := p.Poll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 1 || !first[0].Agent.Backlog {
+		t.Fatalf("pre-existing transcript = %+v", first)
+	}
+
+	appendLines(t, path, assistant("2026-08-12T03:33:40.000Z", `{"type":"text","text":"still running"}`))
+	updates, err := p.Poll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 1 {
+		t.Fatalf("updates = %+v", updates)
+	}
+	a := updates[0].Agent
+	if a.Backlog || a.Status != model.StatusLive {
+		t.Fatalf("still-running transcript stayed backlog: %+v", a)
+	}
+}

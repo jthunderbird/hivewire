@@ -25,6 +25,7 @@ import (
 	"github.com/jtaylor/hivewire/internal/provider/claudecode"
 	"github.com/jtaylor/hivewire/internal/provider/codex"
 	"github.com/jtaylor/hivewire/internal/provider/omp"
+	"github.com/jtaylor/hivewire/internal/provider/ompdaemon"
 	"github.com/jtaylor/hivewire/internal/provider/opencode"
 	"github.com/jtaylor/hivewire/internal/store"
 )
@@ -38,6 +39,9 @@ type Server struct {
 	Store *store.Store
 	// Roots bounds which directories overflow files may be read from.
 	Roots []string
+	// Notify is the notification mode a browser starts with, before the viewer
+	// has expressed a preference of their own.
+	Notify string
 }
 
 // Handler returns the configured HTTP mux.
@@ -55,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/replay", s.replay)
 	mux.HandleFunc("/api/overflow", s.overflow)
 	mux.HandleFunc("/api/focus", s.focus)
+	mux.HandleFunc("/api/config", s.config)
 	return cors(mux)
 }
 
@@ -186,6 +191,10 @@ func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
 		a, events, err = codex.Replay(rec.Source)
 	case omp.Name:
 		a, events, err = omp.Replay(rec.Source)
+	case ompdaemon.Name:
+		// Source is the daemon's output file; the state file that describes it
+		// sits beside it.
+		a, events, err = ompdaemon.Replay(rec.Source)
 	case opencode.Name:
 		// OpenCode transcripts are database rows, so replay needs the session ID
 		// the index kept rather than a file path.
@@ -261,6 +270,16 @@ func (s *Server) resolve(raw string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("path outside allowed roots")
+}
+
+// config hands the browser the settings that are decided at launch rather than
+// in the page. Only the notification default lives here so far; a viewer who
+// has chosen for themselves keeps that choice in their own browser and never
+// consults this.
+func (s *Server) config(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, struct {
+		Notify string `json:"notify"`
+	}{s.Notify})
 }
 
 func (s *Server) focus(w http.ResponseWriter, r *http.Request) {

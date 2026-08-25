@@ -231,3 +231,58 @@ func TestReplayRebuildsTheStreamFromDisk(t *testing.T) {
 		t.Fatalf("replayed %d events, want 5", len(events))
 	}
 }
+
+// appendTo adds lines to an existing rollout the way Codex does: in place, at
+// the end.
+func appendTo(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, l := range lines {
+		if _, err := f.WriteString(l + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestErroredRolloutGoesLiveAgainWhenCodexRetries(t *testing.T) {
+	root := t.TempDir()
+	path := rollout(t, root, "rollout-sub.jsonl", metaSubagent, agentMessage)
+	p := New(root, time.Minute, time.Now().Add(-time.Hour))
+	poll(t, p)
+
+	// A stream error is Codex retrying, not Codex giving up: the rollout keeps
+	// growing afterwards, so the pane must not stay red and frozen.
+	appendTo(t, path, `{"timestamp":"2026-08-11T16:00:05.000Z","type":"event_msg","payload":{"type":"stream_error","message":"connection reset, retrying"}}`)
+	if updates := poll(t, p); len(updates) != 1 || updates[0].Agent.Status != model.StatusError {
+		t.Fatalf("stream_error did not mark the agent errored: %+v", updates)
+	}
+
+	appendTo(t, path, `{"timestamp":"2026-08-11T16:00:06.000Z","type":"event_msg","payload":{"type":"agent_message","message":"back after the retry"}}`)
+	if updates := poll(t, p); len(updates) != 1 || updates[0].Agent.Status != model.StatusLive {
+		t.Fatalf("retried agent = %+v", updates)
+	}
+}
+
+func TestBacklogRolloutThatKeepsWritingTakesALivePane(t *testing.T) {
+	root := t.TempDir()
+	path := rollout(t, root, "rollout-sub.jsonl", metaSubagent, agentMessage)
+
+	p := New(root, time.Minute, time.Now().Add(time.Hour))
+	if updates := poll(t, p); len(updates) != 1 || !updates[0].Agent.Backlog {
+		t.Fatalf("pre-existing rollout = %+v", updates)
+	}
+
+	appendTo(t, path, `{"timestamp":"2026-08-11T16:00:06.000Z","type":"event_msg","payload":{"type":"agent_message","message":"still running"}}`)
+	updates := poll(t, p)
+	if len(updates) != 1 {
+		t.Fatalf("updates = %+v", updates)
+	}
+	a := updates[0].Agent
+	if a.Backlog || a.Status != model.StatusLive {
+		t.Fatalf("still-running rollout stayed backlog: %+v", a)
+	}
+}

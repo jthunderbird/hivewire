@@ -38,6 +38,13 @@ type Agent struct {
 	Depth    int    `json:"depth"`
 	Parent   string `json:"parent"` // native id of the session or agent that spawned this one
 
+	// ParentProvider names the provider that owns Parent, for the cases where it
+	// is not this agent's own. A Claude Code background Bash task is launched by
+	// a "claude" session or subagent, never by another "claude-background" task,
+	// so resolving its parent in its own namespace finds nothing. Empty means
+	// Provider, which is true of every agent that spawns its own kind.
+	ParentProvider string `json:"parentProvider,omitempty"`
+
 	// ParentLabel names the spawning agent when it is itself one hivewire
 	// tracks, which is what makes a nested subagent legible: without it, depth
 	// alone says an agent was nested but not by whom. Empty means the parent is
@@ -70,6 +77,23 @@ type Agent struct {
 	Bytes      int64  `json:"bytes"`   // bytes currently held in the ring buffer
 	Dropped    int    `json:"dropped"` // events evicted by the ring buffer
 	DurationMS int64  `json:"durationMs"`
+}
+
+// Key is this agent's identity in the "<provider>:<native id>" namespace that
+// parent lookups are resolved against.
+func (a Agent) Key() string { return a.Provider + ":" + a.NativeID }
+
+// ParentKey is the same identity for whatever spawned this agent, honouring
+// ParentProvider so a cross-provider parent resolves in its own namespace.
+// It is empty when the agent records no parent.
+func (a Agent) ParentKey() string {
+	if a.Parent == "" {
+		return ""
+	}
+	if a.ParentProvider != "" {
+		return a.ParentProvider + ":" + a.Parent
+	}
+	return a.Provider + ":" + a.Parent
 }
 
 // Label is the short human name for a pane title bar.

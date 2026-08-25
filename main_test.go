@@ -10,12 +10,15 @@ import (
 )
 
 func TestProvidersForCoversEverySupportedCLI(t *testing.T) {
-	cfg := config.Config{ClaudeRoot: "/c/projects", CodexRoot: "/x/sessions", OpenCodeDB: "/o/opencode.db", OmpRoot: "/m/sessions"}
+	cfg := config.Config{
+		ClaudeRoot: "/c/projects", CodexRoot: "/x/sessions", OpenCodeDB: "/o/opencode.db",
+		OmpRoot: "/m/sessions", OmpDaemons: "/m/daemons",
+	}
 	var names []string
 	for _, p := range providersFor(cfg, time.Minute, time.Now()) {
 		names = append(names, p.Name())
 	}
-	want := []string{"claude", "codex", "opencode", "omp", "claude-background"}
+	want := []string{"claude", "codex", "opencode", "omp", "claude-background", "omp-daemon"}
 	if len(names) != len(want) {
 		t.Fatalf("provider names = %v, want %v", names, want)
 	}

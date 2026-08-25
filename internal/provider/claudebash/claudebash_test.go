@@ -296,3 +296,141 @@ func TestReplayRebuildsTheStreamFromDisk(t *testing.T) {
 		t.Errorf("output event body = %q", events[1].Body)
 	}
 }
+
+func TestTaskLaunchedByASubagentSitsBelowItInTheSpawnTree(t *testing.T) {
+	root := t.TempDir()
+	subs := filepath.Join(root, "-home-user-proj", "sess", "subagents")
+	if err := os.MkdirAll(subs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agentFile := filepath.Join(subs, "agent-helper.jsonl")
+	if err := os.WriteFile(agentFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The sidecar claudecode reads is what says how deep the launcher sits.
+	meta := `{"agentType":"Explore","description":"scan","toolUseId":"toolu_up","spawnDepth":2}`
+	if err := os.WriteFile(filepath.Join(subs, "agent-helper.meta.json"), []byte(meta), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(subs, "tasks", "btask.output")
+	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := fixture{root: root}
+	f.append(t, agentFile, lineLaunch("scan the repo", "scan", "toolu_1"))
+	f.append(t, agentFile, lineReceipt("toolu_1", "btask", output))
+
+	updates := poll(t, New(root, time.Minute, time.Now().Add(-time.Hour)))
+	if len(updates) != 1 {
+		t.Fatalf("expected one task, got %d", len(updates))
+	}
+	a := updates[0].Agent
+	if a.Depth != 3 {
+		t.Errorf("Depth = %d, want one below the depth-2 subagent that launched it", a.Depth)
+	}
+	// Without this the parent resolves as "claude-background:helper", which
+	// nothing is ever registered under, and the task shows no nesting at all.
+	if a.ParentProvider != "claude" {
+		t.Errorf("ParentProvider = %q, want the provider that owns the launcher", a.ParentProvider)
+	}
+	if got, want := a.ParentKey(), "claude:helper"; got != want {
+		t.Errorf("ParentKey() = %q, want %q", got, want)
+	}
+}
+
+func TestTaskLaunchedByASessionIsOneLevelDeep(t *testing.T) {
+	f := newFixture(t)
+	f.append(t, f.session, lineLaunch("make test", "run the suite", "toolu_1"))
+	f.append(t, f.session, lineReceipt("toolu_1", "bz8task79", f.output))
+
+	updates := poll(t, New(f.root, time.Minute, time.Now().Add(-time.Hour)))
+	if len(updates) != 1 {
+		t.Fatalf("expected one task, got %d", len(updates))
+	}
+	if d := updates[0].Agent.Depth; d != 1 {
+		t.Fatalf("Depth = %d, want 1 for a task a top-level session launched", d)
+	}
+}
+
+func TestKillMarkerCompletesATaskThatGetsNoNotification(t *testing.T) {
+	f := newFixture(t)
+	f.append(t, f.session, lineLaunch("sleep 600", "long sleep", "toolu_1"))
+	f.append(t, f.session, lineReceipt("toolu_1", "bz8task79", f.output))
+
+	// A generous idle timeout, so anything that settles here settled on the
+	// marker rather than on silence.
+	p := New(f.root, time.Hour, time.Now().Add(-time.Hour))
+	if u := poll(t, p); len(u) != 1 || u[0].Agent.Status != model.StatusLive {
+		t.Fatalf("launched task = %+v", u)
+	}
+
+	f.append(t, f.output, "working…")
+	if u := poll(t, p); len(u) != 1 || u[0].Agent.Status != model.StatusLive {
+		t.Fatalf("output alone should not settle the task: %+v", u)
+	}
+
+	// Claude Code writes no <task-notification> for a task it stopped; the only
+	// thing it leaves behind is this line at the end of the output file.
+	f.append(t, f.output, killMarker)
+	updates := poll(t, p)
+	if len(updates) != 1 {
+		t.Fatalf("updates = %+v", updates)
+	}
+	a := updates[0].Agent
+	if a.Status != model.StatusError {
+		t.Fatalf("status = %q, want error — a killed task did not finish its work", a.Status)
+	}
+	if again := poll(t, p); len(again) != 0 {
+		t.Fatalf("settled task should stay settled: %+v", again)
+	}
+}
+
+func TestKillMarkerMidStreamDoesNotSettleATask(t *testing.T) {
+	f := newFixture(t)
+	f.append(t, f.session, lineLaunch("grep -r killed .", "search", "toolu_1"))
+	f.append(t, f.session, lineReceipt("toolu_1", "bz8task79", f.output))
+	p := New(f.root, time.Hour, time.Now().Add(-time.Hour))
+	poll(t, p)
+
+	// The marker is plain text in a stream the command itself writes. Only the
+	// harness gets the last word, so a task that merely prints it keeps running.
+	f.append(t, f.output, killMarker, "…and carried on searching")
+	if u := poll(t, p); len(u) != 1 || u[0].Agent.Status != model.StatusLive {
+		t.Fatalf("a task that printed the marker mid-run was settled: %+v", u)
+	}
+}
+
+func TestNotificationOutranksTheKillMarker(t *testing.T) {
+	f := newFixture(t)
+	f.append(t, f.session, lineLaunch("make test", "run the suite", "toolu_1"))
+	f.append(t, f.session, lineReceipt("toolu_1", "bz8task79", f.output))
+	p := New(f.root, time.Hour, time.Now().Add(-time.Hour))
+	poll(t, p)
+
+	// Both arrive in the same tick. The harness's own record of how the task
+	// ended is authoritative; the marker is only a fallback for its absence.
+	f.append(t, f.output, killMarker)
+	f.append(t, f.session, lineNotificationDone("bz8task79", "completed", "done"))
+	updates := poll(t, p)
+	if len(updates) != 1 || updates[0].Agent.Status != model.StatusDone {
+		t.Fatalf("status = %+v, want done from the notification", updates)
+	}
+}
+
+func TestReplayReportsAKilledTaskAsErrored(t *testing.T) {
+	f := newFixture(t)
+	f.append(t, f.session, lineLaunch("sleep 600", "long sleep", "toolu_1"))
+	f.append(t, f.session, lineReceipt("toolu_1", "bz8task79", f.output))
+	f.append(t, f.output, "working…", killMarker)
+
+	a, events, err := Replay(f.session, "bz8task79")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Status != model.StatusError {
+		t.Fatalf("replayed status = %q, want error", a.Status)
+	}
+	if len(events) == 0 {
+		t.Fatal("replay produced no events")
+	}
+}

@@ -9,7 +9,17 @@ const state = {
   expanded: new Set(), // event seqs the user opened
 };
 
-const COLLAPSE_LINES = 40; // bodies longer than this start folded
+const COLLAPSE_LINES = 40;   // bodies longer than this start folded
+const COLLAPSE_BYTES = 4096; // …or bigger than this, however few lines it is
+const MAX_EVENTS = 5000;     // client-side buffer cap, per agent
+
+// humanBytes sizes a body for the header hint. JavaScript string length counts
+// UTF-16 units rather than bytes, which is exact for the ASCII that dominates
+// tool output and close enough everywhere else — this only picks a label.
+const humanBytes = (n) =>
+  n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB'
+  : n >= 1 << 10 ? (n / (1 << 10)).toFixed(1) + ' KB'
+  : n + ' B';
 
 // ---------------------------------------------------------------- utilities
 
@@ -113,6 +123,138 @@ function initGutters() {
 }
 
 const clamp = (pct) => Math.min(88, Math.max(12, pct));
+
+// ------------------------------------------------------------------ notify
+// A sound when an agent goes live, so a run that starts while you are working
+// elsewhere does not go unnoticed. The point of hivewire is to catch an agent
+// going astray early, which is worth nothing if you find out an hour later.
+
+const NOTIFY_KEY = 'hivewire.notify';
+const NOTIFY_MODES = ['off', 'hidden', 'unfocused'];
+
+// The exact buzz-rise voice: a short sawtooth that climbs in pitch with a
+// wingbeat flutter over it. Synthesized rather than shipped as a file — no
+// bytes in the binary, no licence, and every number here is one edit away.
+const DING = { wave: 'sawtooth', f0: 150, f1: 260, dur: 0.22, vrate: 30, vdepth: 6, gain: 0.09 };
+
+// Two agents appearing together must not stack into one muddy noise.
+const DING_COOLDOWN_MS = 2000;
+
+// notify starts off until the server's default arrives, so nothing can sound
+// before we know whether it should.
+let notifyMode = 'off';
+let lastDing = 0;
+let audio = null;
+
+function audioContext() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!audio) audio = new AC();
+  return audio;
+}
+
+// armAudio resumes the context if a browser suspended it.
+//
+// Audio may not start without a user gesture, and a dashboard is something you
+// watch rather than click, so the context is very often suspended. Clicking a
+// notify segment is itself a gesture and unlocks it — but the launch flag
+// cannot manufacture one, so any interaction anywhere on the page is taken as
+// permission too. Only a page nobody has touched at all can miss a ding.
+function armAudio() {
+  const ctx = audioContext();
+  if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+}
+
+function ding() {
+  const ctx = audioContext();
+  if (!ctx) return;
+  armAudio();
+
+  const t0 = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const amp = ctx.createGain();
+
+  osc.type = DING.wave;
+  osc.frequency.setValueAtTime(DING.f0, t0);
+  osc.frequency.exponentialRampToValueAtTime(DING.f1, t0 + DING.dur);
+
+  // The wingbeat. Depth is a share of the starting pitch so the wobble stays
+  // proportionate if the voice is ever retuned.
+  const lfo = ctx.createOscillator();
+  const depth = ctx.createGain();
+  lfo.frequency.value = DING.vrate;
+  depth.gain.value = DING.f0 * (DING.vdepth / 100);
+  lfo.connect(depth).connect(osc.frequency);
+  lfo.start(t0);
+  lfo.stop(t0 + DING.dur);
+
+  // An exponential ramp cannot reach zero, so the tail lands just above it and
+  // the oscillator is stopped after; cutting the gain outright would click.
+  amp.gain.setValueAtTime(0.0001, t0);
+  amp.gain.exponentialRampToValueAtTime(DING.gain, t0 + 0.012);
+  amp.gain.exponentialRampToValueAtTime(0.0001, t0 + DING.dur);
+
+  osc.connect(amp).connect(ctx.destination);
+  osc.start(t0);
+  osc.stop(t0 + DING.dur + 0.02);
+}
+
+// away reports whether the viewer is somewhere else, which is the only time a
+// sound is welcome.
+//
+// document.hidden covers a backgrounded tab and a minimised window, but not a
+// window sitting behind another application — browsers do not report occlusion.
+// "unfocused" trades a few dings you did not need for never missing one.
+function away() {
+  if (document.hidden) return true;
+  return notifyMode === 'unfocused' && !document.hasFocus();
+}
+
+function maybeDing() {
+  if (notifyMode === 'off' || !away()) return;
+  const now = Date.now();
+  if (now - lastDing < DING_COOLDOWN_MS) return;
+  lastDing = now;
+  ding();
+}
+
+function setNotifyMode(mode, persist) {
+  notifyMode = NOTIFY_MODES.includes(mode) ? mode : 'off';
+  for (const b of document.querySelectorAll('#notify button')) {
+    b.classList.toggle('on', b.dataset.mode === notifyMode);
+  }
+  if (persist) {
+    try { localStorage.setItem(NOTIFY_KEY, notifyMode); } catch { /* private mode */ }
+  }
+}
+
+function initNotify() {
+  for (const b of document.querySelectorAll('#notify button')) {
+    b.addEventListener('click', () => {
+      // The click is the gesture that lets audio play at all, so take it.
+      armAudio();
+      setNotifyMode(b.dataset.mode, true);
+    });
+  }
+
+  let stored = null;
+  try { stored = localStorage.getItem(NOTIFY_KEY); } catch { /* private mode */ }
+  if (stored) {
+    setNotifyMode(stored, false);
+    return;
+  }
+  // No choice of their own yet, so start from whatever hivewire was launched
+  // with. Their first click on the control overrides it from then on.
+  fetch('/api/config')
+    .then((r) => r.json())
+    .then((c) => setNotifyMode(c.notify, false))
+    .catch(() => setNotifyMode('off', false));
+}
+
+// Any interaction is taken as permission to play audio later.
+for (const ev of ['pointerdown', 'keydown', 'visibilitychange']) {
+  document.addEventListener(ev, armAudio, { passive: true });
+}
 
 // -------------------------------------------------------------------- ansi
 // Tool and shell output is often colour-coded (make, kubectl, colored test
@@ -228,12 +370,42 @@ function setBody(pre, text) {
 }
 
 // ------------------------------------------------------------------ render
+//
+// Panes are updated in place. A busy agent emits several frames a second and
+// its buffer only grows, so rebuilding a pane from its whole buffer on every
+// frame is quadratic: it pegs the browser within minutes and throws away
+// whatever the viewer had open, including overflow output they had loaded. Only
+// the head — which carries the status chip and the elapsed time — is cheap
+// enough to redraw, and the body only ever gets the events it has not seen.
+
+// PANE_COUNT follows the markup rather than a constant, so the grid and the
+// renderer cannot disagree about how many slots exist.
+const PANE_COUNT = document.querySelectorAll('.pane').length;
+
+// panes maps a slot index to its live DOM and how much of the agent's buffer is
+// already on screen.
+const panes = new Map(); // slot -> {id, count, head, body, pane}
+
+// tabTitle names the browser tab after how many agents are running. It is the
+// only part of hivewire visible when its window is not, so a glance at the tab
+// strip answers "is anything still working?" without switching to it.
+//
+// The count is every live agent, matching the header's own "N live" pill rather
+// than only the four with a pane — the two must never disagree.
+const tabTitle = (n) =>
+  n === 0 ? 'hivewire' : `hivewire (${n} agent${n === 1 ? '' : 's'})`;
 
 function renderBar() {
   const agents = [...state.agents.values()];
   const live = agents.filter((a) => a.status === 'live').length;
   document.getElementById('counts').textContent =
     `${live} live · ${agents.length} seen`;
+
+  // renderBar runs once a second to keep elapsed times honest, but the count
+  // changes far less often than the clock does; assigning unconditionally would
+  // repaint the tab strip every tick for nothing.
+  const title = tabTitle(live);
+  if (document.title !== title) document.title = title;
 
   const p = document.getElementById('pending');
   if (state.pending.length) {
@@ -244,23 +416,12 @@ function renderBar() {
   }
 }
 
-function renderPane(slotIdx) {
-  const pane = document.querySelector(`.pane[data-slot="${slotIdx}"]`);
-  if (!pane) return;
-  const id = state.slots[slotIdx];
-  const agent = id ? state.agents.get(id) : null;
-
-  const body = pane.querySelector('.pane-body');
-  const atBottom = !body || body.scrollHeight - body.scrollTop - body.clientHeight < 40;
-
-  pane.className = 'pane ' + (agent ? agent.status : '');
-  pane.innerHTML = '';
-
-  const head = el('div', 'pane-head');
+// fillHead redraws one pane's header. Cheap enough to run every second, which
+// is what keeps the elapsed time honest while an agent is thinking.
+function fillHead(head, agent, slotIdx) {
+  head.innerHTML = '';
   if (!agent) {
     head.appendChild(el('span', 'muted', `slot ${slotIdx + 1} — idle`));
-    pane.appendChild(head);
-    pane.appendChild(el('div', 'pane-empty', 'waiting for a subagent…'));
     return;
   }
 
@@ -288,15 +449,61 @@ function renderPane(slotIdx) {
     head.appendChild(el('span', 'head-warn',
       `⚠ ring buffer wrapped — ${agent.dropped} events dropped`));
   }
-  pane.appendChild(head);
+}
 
-  const out = el('div', 'pane-body');
+// syncBody appends the events a pane has not shown yet, following the tail
+// unless the viewer has scrolled up to read something.
+function syncBody(view, id) {
   const events = state.buffers.get(id) || [];
-  if (!events.length) out.appendChild(el('div', 'pane-empty', 'no output yet…'));
-  for (const e of events) out.appendChild(renderEvent(e));
-  pane.appendChild(out);
+  const atBottom = view.body.scrollHeight - view.body.scrollTop - view.body.clientHeight < 40;
 
-  if (atBottom) out.scrollTop = out.scrollHeight;
+  // A snapshot replaces the buffer wholesale rather than extending it.
+  if (events.length < view.count) {
+    view.body.innerHTML = '';
+    view.count = 0;
+  }
+  if (!events.length) {
+    if (!view.body.firstChild) view.body.appendChild(el('div', 'pane-empty', 'no output yet…'));
+    return;
+  }
+  const empty = view.body.querySelector('.pane-empty');
+  if (empty) empty.remove();
+
+  for (let i = view.count; i < events.length; i++) {
+    view.body.appendChild(renderEvent(events[i]));
+  }
+  view.count = events.length;
+  if (atBottom) view.body.scrollTop = view.body.scrollHeight;
+}
+
+function renderPane(slotIdx) {
+  const pane = document.querySelector(`.pane[data-slot="${slotIdx}"]`);
+  if (!pane) return;
+  const id = state.slots[slotIdx];
+  const agent = id ? state.agents.get(id) : null;
+
+  let view = panes.get(slotIdx);
+  if (!view || view.id !== id) {
+    // A different agent owns the slot now, so this is the one time the pane is
+    // built from scratch.
+    pane.innerHTML = '';
+    const head = el('div', 'pane-head');
+    const body = el('div', 'pane-body');
+    pane.appendChild(head);
+    pane.appendChild(body);
+    view = { id, count: 0, head, body, pane };
+    panes.set(slotIdx, view);
+  }
+
+  pane.className = 'pane ' + (agent ? agent.status : '');
+  fillHead(view.head, agent, slotIdx);
+  if (!agent) {
+    view.body.innerHTML = '';
+    view.body.appendChild(el('div', 'pane-empty', 'waiting for a subagent…'));
+    view.count = 0;
+    return;
+  }
+  syncBody(view, id);
 }
 
 function agentLabel(a) {
@@ -307,7 +514,11 @@ function agentLabel(a) {
 function renderEvent(e) {
   const wrap = el('div', `ev ${e.kind}${e.err ? ' err' : ''}`);
 
-  const collapsible = (e.lines || 0) > COLLAPSE_LINES || e.kind === 'tool_use';
+  // Fold on size as well as line count: a single-line 140 KB tool result has
+  // lines == 1 and would otherwise be pasted straight into the pane.
+  const size = (e.body || '').length;
+  const collapsible =
+    (e.lines || 0) > COLLAPSE_LINES || size > COLLAPSE_BYTES || e.kind === 'tool_use';
   const open = state.expanded.has(e.seq) || (!collapsible && !!e.body);
 
   const head = el('div', 'ev-head');
@@ -322,6 +533,7 @@ function renderEvent(e) {
     head.appendChild(document.createTextNode(e.header || ''));
   }
   if ((e.lines || 0) > 1) head.appendChild(el('span', 'lines', `  (${e.lines} lines)`));
+  else if (size > COLLAPSE_BYTES) head.appendChild(el('span', 'lines', `  (${humanBytes(size)})`));
   head.addEventListener('click', () => {
     if (state.expanded.has(e.seq)) state.expanded.delete(e.seq);
     else state.expanded.add(e.seq);
@@ -373,7 +585,7 @@ const tag = (e) => (e.tool ? TAGS[e.kind] + ' ' : TAGS[e.kind] || '·');
 
 function renderAll() {
   renderBar();
-  for (let i = 0; i < 4; i++) renderPane(i);
+  for (let i = 0; i < PANE_COUNT; i++) renderPane(i);
 }
 
 // ------------------------------------------------------------------ stream
@@ -401,17 +613,30 @@ function connect() {
       case 'snapshot':
         state.agents.clear();
         state.buffers.clear();
+        panes.clear(); // buffers were replaced, not extended: rebuild from scratch
         (f.agents || []).forEach((a) => state.agents.set(a.id, a));
         Object.entries(f.buffers || {}).forEach(([id, evs]) => state.buffers.set(id, evs));
         state.slots = f.slots || [];
         state.pending = f.pending || [];
         renderAll();
         break;
-      case 'agent':
+      case 'agent': {
+        // Any arrival at "live" is worth hearing: a brand-new agent, or one
+        // that was settled and has picked its work back up — an hour can pass
+        // before that happens, which is exactly when nobody is watching.
+        // Snapshots never reach here, so loading the page with six agents
+        // running stays silent, and backlog agents arrive done and are silent
+        // for free.
+        const prev = state.agents.get(f.agent.id);
         state.agents.set(f.agent.id, f.agent);
+        if (f.agent.status === 'live' && !f.agent.backlog &&
+            (!prev || prev.status !== 'live')) {
+          maybeDing();
+        }
         renderBar();
         paintAgent(f.agent.id);
         break;
+      }
       case 'events': {
         const touched = new Set();
         for (const e of f.events || []) {
@@ -431,9 +656,34 @@ function connect() {
   };
 }
 
+// trimBuffer bounds one agent's client-side buffer. The hub caps what it holds
+// in memory, but nothing capped what the browser accumulated, so a pane left
+// open on a long-running agent grew until the tab died.
+function trimBuffer(id) {
+  const evs = state.buffers.get(id);
+  if (!evs || evs.length <= MAX_EVENTS) return 0;
+  const dropped = evs.length - MAX_EVENTS;
+  evs.splice(0, dropped);
+  return dropped;
+}
+
 function paintAgent(id) {
+  const dropped = trimBuffer(id);
   const idx = state.slots.indexOf(id);
-  if (idx >= 0) renderPane(idx);
+  if (idx < 0) return;
+
+  // Dropping from the front of the buffer has to drop the same nodes from the
+  // front of the pane, or the incremental append loses its place.
+  const view = panes.get(idx);
+  if (view && view.id === id && dropped) {
+    for (let i = 0; i < dropped; i++) {
+      const first = view.body.querySelector('.ev');
+      if (!first) break;
+      first.remove();
+    }
+    view.count = Math.max(0, view.count - dropped);
+  }
+  renderPane(idx);
 }
 
 // ----------------------------------------------------------------- history
@@ -524,6 +774,14 @@ document.getElementById('btn-reset').addEventListener('click', () => {
 });
 
 initGutters();
+initNotify();
 renderAll();
 connect();
-setInterval(renderBar, 1000); // keeps elapsed times honest while idle
+// Elapsed times live in each pane's head, so the tick has to redraw those too;
+// the bodies are left alone.
+setInterval(() => {
+  renderBar();
+  for (const [slot, view] of panes) {
+    fillHead(view.head, view.id ? state.agents.get(view.id) : null, slot);
+  }
+}, 1000);

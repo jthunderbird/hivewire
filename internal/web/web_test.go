@@ -279,3 +279,26 @@ func TestStaticAssetsAreRevalidatedAfterAnUpgrade(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigEndpointReportsTheNotifyDefault(t *testing.T) {
+	idx, err := store.Open(filepath.Join(t.TempDir(), "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{Hub: hub.New(4, 1<<20), Store: idx, Notify: "hidden"}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var got struct {
+		Notify string `json:"notify"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Notify != "hidden" {
+		t.Fatalf("notify = %q, want the mode hivewire was launched with", got.Notify)
+	}
+}

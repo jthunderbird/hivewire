@@ -109,6 +109,19 @@ func (p *Provider) Poll() ([]provider.Update, error) {
 			continue
 		}
 		var events []model.Event
+		if len(lines) > 0 {
+			// Before parsing, so a batch that carries the yield is not read as
+			// activity following it. The parent's settled job goes with it: an
+			// agent that is writing again is not the finished job that record
+			// describes, and leaving it would re-settle the agent next tick.
+			if ev := provider.Wake(&at.agent, &at.finished); ev != nil {
+				if pt, ok := p.parents[at.parent]; ok {
+					delete(pt.jobs, at.jobID)
+				}
+				events = append(events, *ev)
+				at.dirty = true
+			}
+		}
 		for _, line := range lines {
 			events = append(events, at.parse(line)...)
 		}

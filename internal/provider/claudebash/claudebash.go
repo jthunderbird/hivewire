@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -36,6 +37,7 @@ import (
 
 	"github.com/jtaylor/hivewire/internal/model"
 	"github.com/jtaylor/hivewire/internal/provider"
+	"github.com/jtaylor/hivewire/internal/provider/claudecode"
 	"github.com/jtaylor/hivewire/internal/tailer"
 )
 
@@ -75,7 +77,11 @@ func (p *Provider) Name() string { return Name }
 type hostState struct {
 	tail     *tailer.Tailer
 	parentID string
-	pending  map[string]launch // tool_use id -> launch, until its receipt arrives
+	// depth is how deep the transcript's owner sits in the spawn tree: 0 for a
+	// top-level session, the subagent's own spawnDepth for a subagent. A task
+	// launched here sits one level below that.
+	depth   int
+	pending map[string]launch // tool_use id -> launch, until its receipt arrives
 }
 
 // launch is a background Bash invocation seen in a host transcript, held
@@ -102,9 +108,22 @@ type taskTail struct {
 	tail       *tailer.Tailer
 	initEvents []model.Event // the synthesized launch event, emitted once
 	lastSeen   time.Time
+	killed     bool // the output file ended with the harness's kill marker
 	finished   bool
 	dirty      bool
 }
+
+// killMarker is the line Claude Code appends to a background task's output file
+// when the task is stopped rather than allowed to finish.
+//
+// It is the only signal such a task produces. A task that ends on its own gets
+// a <task-notification> naming it; a killed one gets none at all — measured
+// against real transcripts, where every normally-completed task has two
+// notification records and a killed one has zero. Without this marker the task
+// would sit LIVE until the idle timeout: five minutes of a green pane insisting
+// a dead command is still running, on exactly the occasion someone is watching
+// the panel to confirm it stopped.
+const killMarker = "[killed]"
 
 var (
 	taskIDRe     = regexp.MustCompile(`<task-id>([^<]+)</task-id>`)
@@ -143,6 +162,16 @@ func (p *Provider) Poll() ([]provider.Update, error) {
 			continue
 		}
 		if len(lines) > 0 {
+			// Before the output is turned into an event, so a task that resumed
+			// writing is live again. Its notification goes with it: Claude Code
+			// fires one every time a task stops, not only when it is finished
+			// for good, so a stale one would re-settle it next tick.
+			if ev := provider.Wake(&tt.agent, &tt.finished); ev != nil {
+				delete(p.notified, tt.agent.NativeID)
+				tt.killed = false
+				events = append(events, *ev)
+				tt.dirty = true
+			}
 			body := joinLines(lines)
 			events = append(events, model.Event{
 				Kind:   model.EvToolResult,
@@ -150,6 +179,7 @@ func (p *Provider) Poll() ([]provider.Update, error) {
 				Body:   body,
 				Lines:  provider.CountLines(body),
 			})
+			tt.killed = endsKilled(lines)
 			tt.lastSeen = time.Now()
 			tt.agent.Updated = tt.lastSeen
 			tt.dirty = true
@@ -201,6 +231,7 @@ func (p *Provider) ensureHost(path string) {
 	p.hosts[path] = &hostState{
 		tail:     tailer.New(path),
 		parentID: hostParentID(path),
+		depth:    hostDepth(path),
 		pending:  map[string]launch{},
 	}
 }
@@ -213,6 +244,26 @@ func hostParentID(path string) string {
 		return strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "agent-"), ".jsonl")
 	}
 	return strings.TrimSuffix(filepath.Base(path), ".jsonl")
+}
+
+// hostDepth reads how deep the transcript's owner sits in the spawn tree. A
+// subagent records its own spawnDepth in the sidecar meta file claudecode also
+// reads; a top-level session is depth 0.
+func hostDepth(path string) int {
+	if filepath.Base(filepath.Dir(path)) != "subagents" {
+		return 0
+	}
+	b, err := os.ReadFile(strings.TrimSuffix(path, ".jsonl") + ".meta.json")
+	if err != nil {
+		return 0
+	}
+	var meta struct {
+		SpawnDepth int `json:"spawnDepth"`
+	}
+	if json.Unmarshal(b, &meta) != nil {
+		return 0
+	}
+	return meta.SpawnDepth
 }
 
 // scanHost records a background Bash launch, its receipt, or its eventual
@@ -286,13 +337,13 @@ func (p *Provider) scanHost(h *hostState, line []byte) {
 			if m := outputFileRe.FindStringSubmatch(flatten(b.Content)); m != nil {
 				outPath = m[1]
 			}
-			p.foundTask(res.BackgroundTaskID, lc, outPath, h.parentID)
+			p.foundTask(res.BackgroundTaskID, lc, outPath, h.parentID, h.depth)
 		}
 	}
 }
 
 // foundTask creates the task the first time its launch receipt is seen.
-func (p *Provider) foundTask(taskID string, l launch, outputPath, parentID string) {
+func (p *Provider) foundTask(taskID string, l launch, outputPath, parentID string, parentDepth int) {
 	if _, ok := p.tasks[taskID]; ok || outputPath == "" {
 		return
 	}
@@ -307,21 +358,25 @@ func (p *Provider) foundTask(taskID string, l launch, outputPath, parentID strin
 
 	tt := &taskTail{
 		agent: model.Agent{
-			ID:         Name + ":" + taskID,
-			NativeID:   taskID,
-			Provider:   Name,
-			Name:       "bash",
-			Nickname:   taskID,
-			Title:      title,
-			Prompt:     l.command,
-			Parent:     parentID,
-			Cwd:        l.cwd,
-			GitBranch:  l.gitBranch,
-			CLIVersion: l.version,
-			Source:     outputPath,
-			Started:    started,
-			Updated:    started,
-			Status:     model.StatusLive,
+			ID:       Name + ":" + taskID,
+			NativeID: taskID,
+			Provider: Name,
+			Name:     "bash",
+			Nickname: taskID,
+			Title:    title,
+			Prompt:   l.command,
+			Depth:    parentDepth + 1,
+			Parent:   parentID,
+			// The launcher is a Claude Code session or subagent, never another
+			// background task, so its name is looked up in that namespace.
+			ParentProvider: claudecode.Name,
+			Cwd:            l.cwd,
+			GitBranch:      l.gitBranch,
+			CLIVersion:     l.version,
+			Source:         outputPath,
+			Started:        started,
+			Updated:        started,
+			Status:         model.StatusLive,
 		},
 		tail:     tailer.New(outputPath),
 		lastSeen: time.Now(),
@@ -370,6 +425,15 @@ func (p *Provider) settle(tt *taskTail) (model.Status, bool) {
 		tt.agent.DurationMS = duration(tt.agent)
 		return tt.agent.Status, true
 	}
+	// No notification, but the output says the harness stopped it. Errored
+	// rather than done, matching how a killed *subagent* already reads: its
+	// notification says "killed", which is not "completed".
+	if tt.killed {
+		tt.finished = true
+		tt.agent.Status = model.StatusError
+		tt.agent.DurationMS = duration(tt.agent)
+		return tt.agent.Status, true
+	}
 	if p.idleDone > 0 && !tt.lastSeen.IsZero() && time.Since(tt.lastSeen) > p.idleDone {
 		tt.finished = true
 		tt.agent.Status = model.StatusDone
@@ -377,6 +441,19 @@ func (p *Provider) settle(tt *taskTail) (model.Status, bool) {
 		return tt.agent.Status, true
 	}
 	return tt.agent.Status, false
+}
+
+// endsKilled reports whether this batch of output ends with the kill marker.
+//
+// Only the final line counts. The marker is plain text in a stream the command
+// itself writes, so a task that happens to print "[killed]" mid-run must not
+// settle itself; being the last thing written is what makes it the harness
+// speaking rather than the command. A real notification still outranks it.
+func endsKilled(lines [][]byte) bool {
+	if len(lines) == 0 {
+		return false
+	}
+	return string(bytes.TrimSpace(lines[len(lines)-1])) == killMarker
 }
 
 // Replay reads a finished background task's raw output file plus its host
@@ -389,7 +466,12 @@ func Replay(hostPath, taskID string) (model.Agent, []model.Event, error) {
 		tasks:    map[string]*taskTail{},
 		notified: map[string]finish{},
 	}
-	h := &hostState{tail: tailer.New(hostPath), parentID: hostParentID(hostPath), pending: map[string]launch{}}
+	h := &hostState{
+		tail:     tailer.New(hostPath),
+		parentID: hostParentID(hostPath),
+		depth:    hostDepth(hostPath),
+		pending:  map[string]launch{},
+	}
 	p.hosts[hostPath] = h
 
 	for {
@@ -432,6 +514,7 @@ func Replay(hostPath, taskID string) (model.Agent, []model.Event, error) {
 		if len(lines) == 0 {
 			break
 		}
+		tt.killed = endsKilled(lines)
 		body := joinLines(lines)
 		appendEvent(model.Event{
 			Kind:   model.EvToolResult,
@@ -443,6 +526,8 @@ func Replay(hostPath, taskID string) (model.Agent, []model.Event, error) {
 
 	tt.agent.Status = model.StatusDone
 	if f, done := p.notified[taskID]; done && f.errored {
+		tt.agent.Status = model.StatusError
+	} else if !done && tt.killed {
 		tt.agent.Status = model.StatusError
 	}
 	if len(events) > 0 {

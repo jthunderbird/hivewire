@@ -298,22 +298,25 @@ func (h *Hub) Agent(id string) (model.Agent, bool) {
 
 // linkParents names the spawning agent on every agent whose parent hivewire
 // also tracks. It runs both directions because a nested agent can be discovered
-// before or after the agent that spawned it.
+// before or after the agent that spawned it, and resolves each parent through
+// Agent.ParentKey so a cross-provider one — a background Bash task launched by
+// a Claude Code subagent — is found in the namespace it actually lives in.
 func (h *Hub) linkParents(changed string) {
 	labels := make(map[string]string, len(h.agents))
 	for _, st := range h.agents {
 		if st.agent.NativeID != "" {
-			labels[st.agent.Provider+":"+st.agent.NativeID] = st.agent.Label()
+			labels[st.agent.Key()] = st.agent.Label()
 		}
 	}
 	for id, st := range h.agents {
-		if st.agent.Parent == "" {
+		key := st.agent.ParentKey()
+		if key == "" {
 			continue
 		}
 		if id != changed && st.agent.ParentLabel != "" {
 			continue
 		}
-		st.agent.ParentLabel = labels[st.agent.Provider+":"+st.agent.Parent]
+		st.agent.ParentLabel = labels[key]
 	}
 }
 
@@ -335,13 +338,25 @@ func (h *Hub) Focus(slot int, id string) {
 		h.mu.Unlock()
 		return
 	}
+	prev := h.slots[slot]
+	swapped := false
 	for i, s := range h.slots {
-		if s == id {
-			h.slots[i] = h.slots[slot]
+		if s == id && i != slot {
+			h.slots[i] = prev
+			swapped = true
 		}
 	}
 	h.slots[slot] = id
 	h.removePending(id)
+	if !swapped && prev != "" && prev != id {
+		// Focusing an agent from the pending strip displaces the pane's
+		// occupant with nowhere to swap it to. A live one joins the back of the
+		// strip rather than disappearing from the UI entirely; it takes the next
+		// slot to free up, in turn, like any other waiter.
+		if st := h.agents[prev]; st != nil && st.agent.Status == model.StatusLive {
+			h.pending = append(h.pending, prev)
+		}
+	}
 	slots := append([]string(nil), h.slots...)
 	pending := append([]string(nil), h.pending...)
 	h.mu.Unlock()
@@ -351,15 +366,21 @@ func (h *Hub) Focus(slot int, id string) {
 // Subscribe registers a listener and returns its channel plus an unsubscribe
 // function. The first frame delivered is always a snapshot.
 func (h *Hub) Subscribe(buffer int) (<-chan Frame, func()) {
+	if buffer < 1 {
+		buffer = 1 // the snapshot has to fit before anything else can be sent
+	}
 	h.mu.Lock()
 	id := h.nextSub
 	h.nextSub++
 	ch := make(chan Frame, buffer)
+	// The snapshot is queued before the channel is published, so a broadcast
+	// racing this call cannot deliver a delta ahead of the state it applies to,
+	// and cannot fill the buffer first — which would block this send forever
+	// while its caller is still inside Subscribe and reading nothing.
+	ch <- h.snapshotLocked()
 	h.subs[id] = ch
-	snap := h.snapshotLocked()
 	h.mu.Unlock()
 
-	ch <- snap
 	return ch, func() {
 		h.mu.Lock()
 		if c, ok := h.subs[id]; ok {

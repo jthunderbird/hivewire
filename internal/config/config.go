@@ -7,9 +7,30 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
+
+// Notify modes decide when the web UI plays its notification sound. They are
+// deliberately not a boolean: "can I see the window right now" has two useful
+// answers, and which one is right depends on whether hivewire lives on a second
+// monitor or behind an editor.
+const (
+	NotifyOff       = "off"       // never
+	NotifyHidden    = "hidden"    // tab backgrounded, or window minimised
+	NotifyUnfocused = "unfocused" // …or simply not the focused window
+)
+
+// NotifyModes lists every accepted value of the notify setting.
+var NotifyModes = []string{NotifyOff, NotifyHidden, NotifyUnfocused}
+
+// MaxSlots is how many agents can be on screen at once. Both UIs are built
+// around a fixed two-by-two grid — two columns split by a draggable gutter,
+// each split again by its own — so this is a property of the layout, not a
+// preference. Asking for more would not add panes; it would hand agents slots
+// that nothing draws, and they would vanish instead of queueing.
+const MaxSlots = 4
 
 // Config is the full runtime configuration.
 type Config struct {
@@ -25,8 +46,19 @@ type Config struct {
 	CodexRoot   string `toml:"codex_root"`
 	OpenCodeDB  string `toml:"opencode_db"`
 	OmpRoot     string `toml:"omp_root"`
+	OmpDaemons  string `toml:"omp_daemon_root"`
 	StateDir    string `toml:"state_dir"`
 	LogFile     string `toml:"log_file"`
+
+	// Notify is the default the web UI starts with. A viewer's own choice is
+	// kept in their browser and wins over this, so the flag sets the default
+	// rather than forcing it — each person on the LAN gets their own setting.
+	Notify string `toml:"notify"`
+
+	// Notices are configuration problems worth telling the user about, collected
+	// during Load and reported once logging is set up — stderr belongs to the
+	// TUI by then, so Load must not write to it itself.
+	Notices []string `toml:"-"`
 }
 
 // Default returns the built-in configuration.
@@ -45,7 +77,9 @@ func Default() Config {
 		CodexRoot:   filepath.Join(home, ".codex", "sessions"),
 		OpenCodeDB:  filepath.Join(openCodeDataDir(home), "opencode.db"),
 		OmpRoot:     filepath.Join(home, ".omp", "agent", "sessions"),
+		OmpDaemons:  filepath.Join(home, ".omp", "run", "daemons"),
 		StateDir:    filepath.Join(home, ".local", "state", "hivewire"),
+		Notify:      NotifyOff,
 	}
 }
 
@@ -88,7 +122,7 @@ func Load(args []string) (Config, error) {
 	}
 
 	fs := flag.NewFlagSet("hivewire", flag.ContinueOnError)
-	fs.IntVar(&cfg.Slots, "slots", cfg.Slots, "number of display slots")
+	fs.IntVar(&cfg.Slots, "slots", cfg.Slots, fmt.Sprintf("number of display slots (1-%d)", MaxSlots))
 	fs.BoolVar(&cfg.Web, "web", cfg.Web, "serve the web UI")
 	fs.BoolVar(&cfg.TUI, "tui", cfg.TUI, "run the terminal UI")
 	fs.StringVar(&cfg.Addr, "addr", cfg.Addr, "web bind address")
@@ -100,8 +134,10 @@ func Load(args []string) (Config, error) {
 	fs.StringVar(&cfg.CodexRoot, "codex-root", cfg.CodexRoot, "Codex sessions directory")
 	fs.StringVar(&cfg.OpenCodeDB, "opencode-db", cfg.OpenCodeDB, "OpenCode SQLite database")
 	fs.StringVar(&cfg.OmpRoot, "omp-root", cfg.OmpRoot, "omp sessions directory")
+	fs.StringVar(&cfg.OmpDaemons, "omp-daemon-root", cfg.OmpDaemons, "omp daemons directory")
 	fs.StringVar(&cfg.StateDir, "state-dir", cfg.StateDir, "directory for history index and layout")
 	fs.StringVar(&cfg.LogFile, "log-file", cfg.LogFile, "write logs here instead of stderr (required with --tui)")
+	fs.StringVar(&cfg.Notify, "notify", cfg.Notify, "web UI notification sound: "+strings.Join(NotifyModes, " | "))
 	fs.String("config", cfgPath, "path to config.toml")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
@@ -109,7 +145,28 @@ func Load(args []string) (Config, error) {
 	if cfg.Slots < 1 {
 		cfg.Slots = 1
 	}
+	if !validNotify(cfg.Notify) {
+		cfg.Notices = append(cfg.Notices, fmt.Sprintf(
+			"notify=%q is not one of %s; notifications start off",
+			cfg.Notify, strings.Join(NotifyModes, ", ")))
+		cfg.Notify = NotifyOff
+	}
+	if cfg.Slots > MaxSlots {
+		cfg.Notices = append(cfg.Notices, fmt.Sprintf(
+			"slots=%d exceeds the %d panes the layout has; extra agents would be assigned slots nothing draws, so the surplus waits in the pending strip instead",
+			cfg.Slots, MaxSlots))
+		cfg.Slots = MaxSlots
+	}
 	return cfg, nil
+}
+
+func validNotify(mode string) bool {
+	for _, m := range NotifyModes {
+		if m == mode {
+			return true
+		}
+	}
+	return false
 }
 
 // LayoutPath is where TUI pane proportions persist between runs.

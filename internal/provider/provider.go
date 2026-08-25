@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jtaylor/hivewire/internal/model"
 )
@@ -24,6 +25,47 @@ type Update struct {
 type Provider interface {
 	Name() string
 	Poll() ([]Update, error)
+}
+
+// Wake returns a settled agent to the live state because fresh transcript
+// activity arrived, reporting the status event to emit or nil when the agent
+// was already live.
+//
+// Every provider needs this, for two reasons.
+//
+// A run hivewire has already settled can start again. A subagent that yielded
+// may be resumed by its parent, a background task notifies each time it stops
+// rather than only when it is finished for good, and a transient stream error
+// is retried rather than fatal. Without a way back, the agent's own transcript
+// keeps arriving into a pane that says DONE — the events stream, the colour
+// lies.
+//
+// And a transcript whose mtime predated startup is discovered as backlog,
+// which denies it a pane entirely. That is the common case when hivewire is
+// launched while agents are already working: the file was last written a few
+// seconds ago, during a long tool call, so it looks like history. The first
+// line written after startup is proof that it is not.
+//
+// Callers must invoke this *before* parsing the batch. A batch that itself
+// contains the completion would otherwise be read as activity following it,
+// flipping a genuinely finished agent back to live every tick.
+//
+// The caller is also responsible for dropping whatever completion record made
+// it settle — a parent's tool_result, a task-notification, a settled hub job —
+// since those live outside the agent and would re-settle it on the next tick.
+func Wake(a *model.Agent, finished *bool) *model.Event {
+	if !*finished && !a.Backlog && a.Status == model.StatusLive {
+		return nil
+	}
+	*finished = false
+	a.Backlog = false
+	a.Status = model.StatusLive
+	a.DurationMS = 0 // recomputed when it settles again
+	return &model.Event{
+		TS:     time.Now(),
+		Kind:   model.EvStatus,
+		Header: "agent live",
+	}
 }
 
 // overflowRe matches the marker Claude Code writes when it truncates a tool

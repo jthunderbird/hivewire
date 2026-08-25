@@ -64,3 +64,32 @@ func TestOpenCodeDatabaseFromTOML(t *testing.T) {
 		t.Fatalf("OpenCodeDB = %q, want %q", cfg.OpenCodeDB, "/tmp/from-config.db")
 	}
 }
+
+func TestNotifyDefaultsOffAndRejectsUnknownModes(t *testing.T) {
+	cfg, err := Load([]string{"--config", "/nonexistent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Notify != NotifyOff {
+		t.Fatalf("default notify = %q, want the feature opt-in", cfg.Notify)
+	}
+
+	cfg, err = Load([]string{"--config", "/nonexistent", "--notify", "unfocused"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Notify != NotifyUnfocused {
+		t.Fatalf("notify = %q", cfg.Notify)
+	}
+
+	cfg, err = Load([]string{"--config", "/nonexistent", "--notify", "loud"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Notify != NotifyOff {
+		t.Fatalf("notify = %q, want a bad mode to fall back to off", cfg.Notify)
+	}
+	if len(cfg.Notices) == 0 {
+		t.Fatal("a rejected mode should be reported to the user, not silently ignored")
+	}
+}

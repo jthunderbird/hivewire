@@ -274,3 +274,79 @@ func TestNestedSubagentNamesTheAgentThatSpawnedIt(t *testing.T) {
 		t.Fatalf("top-level agent parent = %q, want its session", lead.Parent)
 	}
 }
+
+func TestNotifiedAgentGoesLiveAgainWhenItResumes(t *testing.T) {
+	f := newFixture(t)
+	f.append(t, f.agent, lineAssistantTool)
+	f.append(t, f.parent, lineAsyncLaunch)
+
+	p := New(f.root, time.Minute, time.Now().Add(-time.Hour))
+	poll(t, p)
+
+	// A task-notification fires every time a background agent stops, not only
+	// when it is finished for good, so being notified is not being done.
+	f.append(t, f.parent, lineNotification)
+	if updates := poll(t, p); len(updates) != 1 || updates[0].Agent.Status != model.StatusDone {
+		t.Fatalf("notification did not settle the agent: %+v", updates)
+	}
+
+	f.append(t, f.agent, lineAssistantText)
+	updates := poll(t, p)
+	if len(updates) != 1 {
+		t.Fatalf("updates = %+v", updates)
+	}
+	if updates[0].Agent.Status != model.StatusLive {
+		t.Fatalf("status = %q, want live after the agent resumed", updates[0].Agent.Status)
+	}
+	// The notification that settled it described the stop that already
+	// happened; keeping it would re-settle the agent on the next tick.
+	if again := poll(t, p); len(again) != 0 {
+		t.Fatalf("stale notification re-settled the agent: %+v", again)
+	}
+}
+
+func TestSyncCompletedAgentGoesLiveAgainWhenItResumes(t *testing.T) {
+	f := newFixture(t)
+	f.append(t, f.agent, lineAssistantTool)
+
+	p := New(f.root, time.Minute, time.Now().Add(-time.Hour))
+	poll(t, p)
+
+	f.append(t, f.parent, `{"type":"user","timestamp":"2026-08-11T16:00:08.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_99","content":"answer"}]}}`)
+	if updates := poll(t, p); len(updates) != 1 || updates[0].Agent.Status != model.StatusDone {
+		t.Fatalf("tool_result did not settle the agent: %+v", updates)
+	}
+
+	f.append(t, f.agent, lineAssistantText)
+	if updates := poll(t, p); len(updates) != 1 || updates[0].Agent.Status != model.StatusLive {
+		t.Fatalf("resumed agent = %+v", updates)
+	}
+	if again := poll(t, p); len(again) != 0 {
+		t.Fatalf("stale tool_result re-settled the agent: %+v", again)
+	}
+}
+
+func TestBacklogTranscriptThatKeepsWritingTakesALivePane(t *testing.T) {
+	f := newFixture(t)
+	f.append(t, f.agent, lineAssistantTool)
+
+	// An agent that was mid-tool-call when hivewire started is indistinguishable
+	// from history by mtime alone. The next line it writes settles the question.
+	p := New(f.root, time.Minute, time.Now().Add(time.Hour))
+	if updates := poll(t, p); len(updates) != 1 || !updates[0].Agent.Backlog {
+		t.Fatalf("pre-existing transcript = %+v", updates)
+	}
+
+	f.append(t, f.agent, lineAssistantText)
+	updates := poll(t, p)
+	if len(updates) != 1 {
+		t.Fatalf("updates = %+v", updates)
+	}
+	a := updates[0].Agent
+	if a.Backlog || a.Status != model.StatusLive {
+		t.Fatalf("still-running transcript stayed backlog: %+v", a)
+	}
+	if len(updates[0].Events) == 0 {
+		t.Fatal("a woken agent must stream the lines that woke it")
+	}
+}

@@ -24,6 +24,7 @@ import (
 	"github.com/jtaylor/hivewire/internal/provider/claudecode"
 	"github.com/jtaylor/hivewire/internal/provider/codex"
 	"github.com/jtaylor/hivewire/internal/provider/omp"
+	"github.com/jtaylor/hivewire/internal/provider/ompdaemon"
 	"github.com/jtaylor/hivewire/internal/provider/opencode"
 	"github.com/jtaylor/hivewire/internal/store"
 	"github.com/jtaylor/hivewire/internal/tui"
@@ -61,6 +62,12 @@ func run() error {
 	}
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("hivewire ")
+	for _, n := range cfg.Notices {
+		log.Printf("config: %s", n)
+		if !cfg.TUI {
+			fmt.Fprintln(os.Stderr, "hivewire config:", n)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -77,15 +84,27 @@ func run() error {
 	providers := providersFor(cfg, time.Duration(cfg.IdleDoneSec)*time.Second, since)
 
 	done := make(chan struct{})
-	go idx.RunFlusher(done, 5*time.Second)
+	flushed := make(chan struct{})
+	go func() {
+		defer close(flushed)
+		idx.RunFlusher(done, 5*time.Second)
+	}()
+	// The index is written every few seconds, so returning without waiting for
+	// the last flush loses everything learned since the previous one — which on
+	// a short run is the entire run.
+	defer func() {
+		close(done)
+		<-flushed
+	}()
 	go poll(ctx, providers, h, idx, time.Duration(cfg.PollMS)*time.Millisecond)
 
 	webURL := ""
 	if cfg.Web {
 		srv := &web.Server{
-			Hub:   h,
-			Store: idx,
-			Roots: overflowRoots(cfg),
+			Hub:    h,
+			Store:  idx,
+			Roots:  overflowRoots(cfg),
+			Notify: cfg.Notify,
 		}
 		addr := net.JoinHostPort(cfg.Addr, fmt.Sprint(cfg.Port))
 		ln, err := net.Listen("tcp", addr)
@@ -113,10 +132,8 @@ func run() error {
 		defer m.Close()
 		p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
 		if _, err := p.Run(); err != nil {
-			close(done)
 			return err
 		}
-		close(done)
 		return nil
 	}
 
@@ -124,7 +141,6 @@ func run() error {
 		return fmt.Errorf("both --tui and --web are disabled; nothing to do")
 	}
 	<-ctx.Done()
-	close(done)
 	return nil
 }
 
@@ -159,6 +175,11 @@ func providersFor(cfg config.Config, idle time.Duration, since time.Time) []prov
 		// background Bash task is discovered from the session/subagent
 		// transcript it was launched in, not a dedicated root of its own.
 		claudebash.New(cfg.ClaudeRoot, idle, since),
+		// ompdaemon has a root of its own, and also reads the sessions
+		// directory to place a daemon's owner in the spawn tree. It takes no
+		// idle timeout: a daemon's state file answers the question directly,
+		// and silence from a dev server means nothing.
+		ompdaemon.New(cfg.OmpDaemons, cfg.OmpRoot, since),
 	}
 }
 

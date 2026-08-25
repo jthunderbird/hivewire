@@ -198,3 +198,60 @@ func TestIndexKeepsNestingAndResolvesItAcrossRecords(t *testing.T) {
 		t.Fatalf("top-level parent labelled %q", lead.ParentLabel)
 	}
 }
+
+func TestListResolvesACrossProviderParent(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Upsert(model.Agent{
+		ID: "claude:ahelper", NativeID: "ahelper", Provider: "claude",
+		Name: "Explore", Depth: 2, Status: model.StatusDone,
+	})
+	s.Upsert(model.Agent{
+		ID: "claude-background:btask", NativeID: "btask", Provider: "claude-background",
+		Name: "bash", Nickname: "btask", Depth: 3,
+		Parent: "ahelper", ParentProvider: "claude", Status: model.StatusDone,
+	})
+	for _, r := range s.List() {
+		if r.Provider != "claude-background" {
+			continue
+		}
+		if r.ParentLabel != "Explore" {
+			t.Fatalf("history row parent label = %q, want the subagent that launched it", r.ParentLabel)
+		}
+		return
+	}
+	t.Fatal("background task missing from the index")
+}
+
+func TestRunFlusherWritesTheIndexBeforeReturning(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Upsert(model.Agent{ID: "omp:x", NativeID: "x", Provider: "omp", Name: "scout"})
+
+	// The ticker is far longer than the test, so the only write that can happen
+	// is the one shutdown is responsible for.
+	done := make(chan struct{})
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		s.RunFlusher(done, time.Hour)
+	}()
+	close(done)
+	<-returned
+
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("index was not written on shutdown: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reopened.Get("omp:x"); !ok {
+		t.Fatal("record recorded before shutdown did not survive it")
+	}
+}

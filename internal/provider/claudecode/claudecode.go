@@ -132,6 +132,20 @@ func (p *Provider) Poll() ([]provider.Update, error) {
 			continue
 		}
 		var events []model.Event
+		if len(lines) > 0 {
+			// Before parsing, so a batch that carries the completion is not read
+			// as activity following it. The parent's record of how this agent
+			// ended goes with it: a background agent is notified every time it
+			// stops, so a stale notification would re-settle it next tick.
+			if ev := provider.Wake(&at.agent, &at.finished); ev != nil {
+				if pt, ok := p.parents[at.parent]; ok {
+					delete(pt.done, at.agent.NativeID)
+					delete(pt.results, at.meta.ToolUseID)
+				}
+				events = append(events, *ev)
+				at.dirty = true
+			}
+		}
 		for _, line := range lines {
 			events = append(events, at.parse(line)...)
 		}

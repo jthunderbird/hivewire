@@ -30,11 +30,14 @@ type Record struct {
 	Cwd      string `json:"cwd,omitempty"`
 	Source   string `json:"source"`
 
-	// Depth, Parent and ParentLabel preserve where a run sat in the spawn tree,
-	// so history shows a nested subagent as nested and names what spawned it.
-	Depth       int    `json:"depth,omitempty"`
-	Parent      string `json:"parent,omitempty"`
-	ParentLabel string `json:"parentLabel,omitempty"`
+	// Depth, Parent, ParentProvider and ParentLabel preserve where a run sat in
+	// the spawn tree, so history shows a nested subagent as nested and names
+	// what spawned it. ParentProvider is only set when the parent belongs to a
+	// different provider than the run itself.
+	Depth          int    `json:"depth,omitempty"`
+	Parent         string `json:"parent,omitempty"`
+	ParentProvider string `json:"parentProvider,omitempty"`
+	ParentLabel    string `json:"parentLabel,omitempty"`
 
 	Started time.Time    `json:"started"`
 	Updated time.Time    `json:"updated"`
@@ -83,7 +86,7 @@ func (s *Store) Upsert(a model.Agent) {
 		Nickname: a.Nickname, Title: a.Title, Prompt: a.Prompt, Cwd: a.Cwd, Source: a.Source,
 		Started: a.Started, Updated: a.Updated, Status: a.Status,
 		Tokens: a.Tokens, Tools: a.ToolCount,
-		Depth: a.Depth, Parent: a.Parent, ParentLabel: a.ParentLabel,
+		Depth: a.Depth, Parent: a.Parent, ParentProvider: a.ParentProvider, ParentLabel: a.ParentLabel,
 	}
 	// The agent that spawned this one may be indexed after it; keep whichever
 	// name we have rather than losing it on the next update.
@@ -112,12 +115,22 @@ func (s *Store) List() []Record {
 	out := make([]Record, 0, len(s.recs))
 	for _, r := range s.recs {
 		if r.ParentLabel == "" && r.Parent != "" {
-			r.ParentLabel = labels[r.Provider+":"+r.Parent]
+			r.ParentLabel = labels[parentKey(r)]
 		}
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Started.After(out[j].Started) })
 	return out
+}
+
+// parentKey is the record's parent in the namespace that parent belongs to,
+// matching model.Agent.ParentKey: a background Bash task's parent is a Claude
+// Code session or subagent, not another background task.
+func parentKey(r Record) string {
+	if r.ParentProvider != "" {
+		return r.ParentProvider + ":" + r.Parent
+	}
+	return r.Provider + ":" + r.Parent
 }
 
 // label is the short human name for a record, matching model.Agent.Label.

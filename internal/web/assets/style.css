@@ -66,6 +66,27 @@ button {
 }
 button:hover { border-color: var(--accent); color: var(--accent); }
 
+/* The notify control is three buttons fused into one segmented switch rather
+   than a single cycling button: the modes are mutually exclusive, and someone
+   who lives between "off" and "hidden" should not have to pass through
+   "unfocused" every time they change their mind.
+   The negative margin collapses each shared border into one line; raising the
+   hovered and active segments keeps their own border on top of the neighbour
+   that would otherwise overlap it. */
+.seg { display: flex; }
+.seg button { position: relative; border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 4px 4px 0; }
+.seg button:hover { z-index: 1; }
+.seg button.on {
+  z-index: 1;
+  background: var(--panel-2);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.seg-label { color: var(--muted); }
+
 #grid { flex: 1; display: flex; min-height: 0; overflow: hidden; }
 .col { display: flex; flex-direction: column; min-width: 0; }
 #col-left  { flex: 0 0 var(--col-left); }

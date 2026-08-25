@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>hivewire</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="favicon.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -13,6 +15,12 @@
   <span id="counts" class="pill"></span>
   <span id="pending" class="pill pending hidden"></span>
   <span class="spacer"></span>
+  <span class="seg-label">ding</span>
+  <span class="seg" id="notify">
+    <button type="button" data-mode="off" title="never play a sound">off</button>
+    <button type="button" data-mode="hidden" title="play when this tab is in the background or the window is minimised">hidden</button>
+    <button type="button" data-mode="unfocused" title="…and also whenever this window simply is not the focused one">unfocused</button>
+  </span>
   <button id="btn-history" type="button">history</button>
   <button id="btn-reset" type="button" title="reset pane sizes">reset layout</button>
 </header>

@@ -68,14 +68,18 @@ func (p *Provider) Poll() ([]provider.Update, error) {
 		if err != nil {
 			continue
 		}
-		// The wake-up check must happen before parsing: a batch that *contains*
-		// task_complete would otherwise be read as activity after completion and
-		// flip the agent straight back to live.
-		if len(lines) > 0 && at.finished && at.agent.Status != model.StatusError && !at.agent.Backlog {
-			at.finished = false
-			at.agent.Status = model.StatusLive
-		}
 		var events []model.Event
+		if len(lines) > 0 {
+			// Before parsing: a batch that *contains* task_complete would
+			// otherwise be read as activity after completion and flip the agent
+			// straight back to live. An errored rollout wakes too — Codex retries
+			// a stream error rather than ending on it, and a genuinely fatal one
+			// is followed by no further lines, so it simply stays errored.
+			if ev := provider.Wake(&at.agent, &at.finished); ev != nil {
+				events = append(events, *ev)
+				at.dirty = true
+			}
+		}
 		for _, line := range lines {
 			events = append(events, at.parse(line)...)
 		}

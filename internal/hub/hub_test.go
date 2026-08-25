@@ -168,14 +168,65 @@ func TestFocusRemovesAgentFromPending(t *testing.T) {
 	if snap.Slots[0] != "focused" || snap.Slots[1] != "b" {
 		t.Fatalf("focused agent should occupy requested slot: slots = %v", snap.Slots)
 	}
-	if len(snap.Pending) != 1 || snap.Pending[0] != "next" {
-		t.Fatalf("focused agent should leave pending without reordering waiters: pending = %v", snap.Pending)
+	// "focused" leaves the strip without reordering the waiters already in it,
+	// and "a" — still live, but displaced out of slot 0 with nowhere to swap to
+	// — joins the back of the strip rather than vanishing from the UI.
+	if len(snap.Pending) != 2 || snap.Pending[0] != "next" || snap.Pending[1] != "a" {
+		t.Fatalf("pending = %v, want the untouched waiter then the displaced agent", snap.Pending)
 	}
 
 	h.Apply(agent("b", model.StatusDone, now.Add(time.Minute)))
 	snap = h.Snapshot()
-	if snap.Slots[0] != "focused" || snap.Slots[1] != "next" || len(snap.Pending) != 0 {
+	if snap.Slots[0] != "focused" || snap.Slots[1] != "next" {
 		t.Fatalf("next waiter should promote without duplicating focused agent: slots=%v pending=%v", snap.Slots, snap.Pending)
+	}
+	if len(snap.Pending) != 1 || snap.Pending[0] != "a" {
+		t.Fatalf("displaced agent should still be queued: pending = %v", snap.Pending)
+	}
+}
+
+func TestFocusDoesNotDropTheAgentItDisplaces(t *testing.T) {
+	h := New(1, 1<<20)
+	now := time.Now()
+	h.Apply(agent("shown", model.StatusLive, now))
+	h.Apply(agent("waiting", model.StatusLive, now))
+
+	h.Focus(0, "waiting")
+	snap := h.Snapshot()
+	if snap.Slots[0] != "waiting" {
+		t.Fatalf("slots = %v", snap.Slots)
+	}
+	if len(snap.Pending) != 1 || snap.Pending[0] != "shown" {
+		t.Fatalf("pending = %v, want the live agent that lost its pane", snap.Pending)
+	}
+}
+
+func TestSubscribeDeliversTheSnapshotFirstUnderConcurrentBroadcast(t *testing.T) {
+	h := New(4, 1<<20)
+	h.Apply(agent("a", model.StatusLive, time.Now()))
+
+	// A broadcast racing Subscribe must not reach the new subscriber ahead of
+	// the snapshot that gives its deltas meaning.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				h.Apply(agent("a", model.StatusLive, time.Now()))
+			}
+		}
+	}()
+
+	for i := 0; i < 50; i++ {
+		frames, cancel := h.Subscribe(4)
+		if f := <-frames; f.Type != FrameSnapshot {
+			cancel()
+			t.Fatalf("first frame = %q, want a snapshot", f.Type)
+		}
+		cancel()
 	}
 }
 
@@ -265,5 +316,41 @@ func TestApplyLeavesTopLevelAgentsUnlabelled(t *testing.T) {
 	}})
 	if a := h.Agents()[0]; a.ParentLabel != "" {
 		t.Fatalf("session parent was labelled %q; only tracked agents get a name", a.ParentLabel)
+	}
+}
+
+func TestApplyNamesACrossProviderParent(t *testing.T) {
+	for _, order := range []string{"parent first", "child first"} {
+		t.Run(order, func(t *testing.T) {
+			h := New(4, 1<<20)
+			// A background Bash task is launched by a Claude Code subagent, so
+			// its parent lives in the "claude" namespace, not its own.
+			subagent := provider.Update{Agent: model.Agent{
+				ID: "claude:ahelper", NativeID: "ahelper", Provider: "claude",
+				Name: "Explore", Depth: 2, Status: model.StatusLive,
+			}}
+			task := provider.Update{Agent: model.Agent{
+				ID: "claude-background:btask", NativeID: "btask", Provider: "claude-background",
+				Name: "bash", Nickname: "btask", Depth: 3,
+				Parent: "ahelper", ParentProvider: "claude", Status: model.StatusLive,
+			}}
+			if order == "parent first" {
+				h.Apply(subagent)
+				h.Apply(task)
+			} else {
+				h.Apply(task)
+				h.Apply(subagent)
+			}
+			for _, a := range h.Agents() {
+				if a.Provider != "claude-background" {
+					continue
+				}
+				if a.ParentLabel != "Explore" {
+					t.Fatalf("background task parent label = %q, want the subagent that launched it", a.ParentLabel)
+				}
+				return
+			}
+			t.Fatal("background task missing from hub")
+		})
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 
+	"github.com/jtaylor/hivewire/internal/config"
 	"github.com/jtaylor/hivewire/internal/hub"
 	"github.com/jtaylor/hivewire/internal/model"
 )
@@ -38,7 +39,18 @@ const (
 	maxBodyLines   = 500  // cap one expanded body's contribution to a pane
 	maxPaneLines   = 4000 // cap a pane's whole rendered buffer
 	maxDrain       = 512  // frames coalesced into one render
+
+	// maxBufferEvents bounds what the TUI keeps per agent. The hub enforces its
+	// own byte budget on the ring it holds, but the TUI accumulated every event
+	// it was ever sent, for every agent it ever saw — so a long session grew
+	// without limit even though the hub's copy did not.
+	maxBufferEvents = 5000
 )
+
+// paneCount is how many panes the grid draws: two columns, each split in two.
+// It matches config.MaxSlots, which is what stops the hub handing out slots
+// nothing renders.
+const paneCount = config.MaxSlots
 
 var (
 	cLive   = lipgloss.Color("#3fb950")
@@ -75,10 +87,10 @@ type Model struct {
 
 	expanded  map[uint64]bool
 	expandVer int // bumped on every expand/collapse, invalidates the cache
-	expandAll [4]bool
-	scroll    [4]int // lines above the bottom; 0 follows the tail
-	hits      [4]map[int]uint64
-	cache     [4]*paneCache
+	expandAll [paneCount]bool
+	scroll    [paneCount]int // lines above the bottom; 0 follows the tail
+	hits      [paneCount]map[int]uint64
+	cache     [paneCount]*paneCache
 
 	focus  int
 	zoom   bool
@@ -185,7 +197,7 @@ func (m *Model) applyFrame(f hub.Frame) {
 			m.agents[a.ID] = a
 		}
 		for id, evs := range f.Buffers {
-			m.buffers[id] = evs
+			m.buffers[id] = trim(evs)
 		}
 		m.slots, m.pending = f.Slots, f.Pending
 	case hub.FrameAgent:
@@ -194,11 +206,21 @@ func (m *Model) applyFrame(f hub.Frame) {
 		}
 	case hub.FrameEvents:
 		for _, e := range f.Events {
-			m.buffers[e.AgentID] = append(m.buffers[e.AgentID], e)
+			m.buffers[e.AgentID] = trim(append(m.buffers[e.AgentID], e))
 		}
 	case hub.FrameSlots:
 		m.slots, m.pending = f.Slots, f.Pending
 	}
+}
+
+// trim keeps one agent's buffer bounded, dropping the oldest events first.
+// Only the tail is ever on screen — the renderer caps a pane at maxPaneLines
+// regardless — so the excess costs memory and buys nothing.
+func trim(evs []model.Event) []model.Event {
+	if len(evs) <= maxBufferEvents {
+		return evs
+	}
+	return append(evs[:0], evs[len(evs)-maxBufferEvents:]...)
 }
 
 func (m *Model) key(k tea.KeyMsg) tea.Cmd {
@@ -207,11 +229,13 @@ func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 		m.save()
 		return tea.Quit
 	case "tab":
-		m.focus = (m.focus + 1) % 4
+		m.focus = (m.focus + 1) % paneCount
 	case "shift+tab":
-		m.focus = (m.focus + 3) % 4
+		m.focus = (m.focus + paneCount - 1) % paneCount
 	case "1", "2", "3", "4":
-		m.focus = int(k.String()[0] - '1')
+		if n := int(k.String()[0] - '1'); n < paneCount {
+			m.focus = n
+		}
 	case "z":
 		m.zoom = !m.zoom
 	case "e":
@@ -389,7 +413,7 @@ func (m *Model) View() string {
 		return "starting hivewire…"
 	}
 	g := m.geometry()
-	m.hits = [4]map[int]uint64{}
+	m.hits = [paneCount]map[int]uint64{}
 
 	if g.zoomSlot >= 0 {
 		body := strings.Join(m.pane(g.zoomSlot, m.w, g.bodyH), "\n")
