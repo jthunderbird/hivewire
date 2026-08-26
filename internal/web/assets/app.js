@@ -395,6 +395,57 @@ const panes = new Map(); // slot -> {id, count, head, body, pane}
 const tabTitle = (n) =>
   n === 0 ? 'hivewire' : `hivewire (${n} agent${n === 1 ? '' : 's'})`;
 
+// zoomedSlot is the slot currently filling the grid, or null.
+//
+// Zoom is a display state and nothing more. The column and row proportions in
+// `layout` are never written to while zooming, so retracting restores exactly
+// the layout that was on screen before rather than resetting it — which is also
+// why it is not persisted: reloading into a zoomed pane would hide the rest of
+// the grid with no explanation.
+let zoomedSlot = null;
+
+function applyZoom() {
+  document.getElementById('grid').classList.toggle('zoomed', zoomedSlot !== null);
+  // Cleared first: two panes share a column, and the second would otherwise
+  // undo the marker the first just set.
+  for (const c of document.querySelectorAll('.col')) c.classList.remove('zoom-col');
+  for (const p of document.querySelectorAll('.pane')) {
+    const on = zoomedSlot !== null && Number(p.dataset.slot) === zoomedSlot;
+    p.classList.toggle('zoom', on);
+    if (on && p.parentNode) p.parentNode.classList.add('zoom-col');
+  }
+}
+
+function toggleZoom(slotIdx) {
+  // Measured before the panes change size: a pane that was following its tail
+  // should still be following it afterwards.
+  const following = new Map();
+  for (const [slot, view] of panes) {
+    following.set(slot, view.body.scrollHeight - view.body.scrollTop - view.body.clientHeight < 40);
+  }
+
+  zoomedSlot = zoomedSlot === slotIdx ? null : slotIdx;
+  applyZoom();
+
+  for (const [slot, view] of panes) {
+    fillHead(view.head, view.id ? state.agents.get(view.id) : null, slot);
+    if (following.get(slot)) view.body.scrollTop = view.body.scrollHeight;
+  }
+}
+
+// zoomButton is the only way in or out of zoom, so every pane gets one —
+// including an idle one, or a slot whose agent went away while it was zoomed
+// would leave the viewer with the rest of the grid hidden and no way back.
+function zoomButton(slotIdx) {
+  const on = zoomedSlot === slotIdx;
+  const b = el('button', 'pane-zoom', on ? '⤡' : '⤢');
+  b.type = 'button';
+  b.title = on ? 'shrink back to the previous layout' : 'expand this pane to fill the window';
+  b.setAttribute('aria-label', b.title);
+  b.addEventListener('click', () => toggleZoom(slotIdx));
+  return b;
+}
+
 function renderBar() {
   const agents = [...state.agents.values()];
   const live = agents.filter((a) => a.status === 'live').length;
@@ -422,6 +473,7 @@ function fillHead(head, agent, slotIdx) {
   head.innerHTML = '';
   if (!agent) {
     head.appendChild(el('span', 'muted', `slot ${slotIdx + 1} — idle`));
+    head.appendChild(zoomButton(slotIdx));
     return;
   }
 
@@ -449,6 +501,7 @@ function fillHead(head, agent, slotIdx) {
     head.appendChild(el('span', 'head-warn',
       `⚠ ring buffer wrapped — ${agent.dropped} events dropped`));
   }
+  head.appendChild(zoomButton(slotIdx));
 }
 
 // syncBody appends the events a pane has not shown yet, following the tail
@@ -496,6 +549,7 @@ function renderPane(slotIdx) {
   }
 
   pane.className = 'pane ' + (agent ? agent.status : '');
+  applyZoom(); // className was just rewritten, taking the zoom marker with it
   fillHead(view.head, agent, slotIdx);
   if (!agent) {
     view.body.innerHTML = '';

@@ -592,3 +592,68 @@ func TestBacklogTranscriptThatKeepsWritingTakesALivePane(t *testing.T) {
 		t.Fatalf("still-running transcript stayed backlog: %+v", a)
 	}
 }
+
+// sessionExitLine is the record omp appends when it reaps a subagent session,
+// copied from a real transcript. Measured across real runs, it lands exactly
+// 420 seconds after the agent's final yield.
+const sessionExitLine = `{"type":"custom","customType":"session_exit","data":{"reason":"dispose","kind":"normal","recordedAt":"2026-08-13T03:53:11.950Z"},"id":"fd9430ae","parentId":"72c056e0","timestamp":"2026-08-13T03:53:11.950Z"}`
+
+func TestSessionExitDoesNotResurrectAFinishedAgent(t *testing.T) {
+	root := t.TempDir()
+	dir := sessionDir(t, root, "home-work-abc", "ses-parent")
+	path := subagent(t, dir, "Scout", "ses-child", "scout", "Audit the parser.")
+
+	// A short idle timeout: if the agent is wrongly reopened, this is how long
+	// it would sit green before anything could settle it again.
+	p := New(root, 60*time.Millisecond, time.Now().Add(-time.Minute))
+	if _, err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+
+	appendLines(t, path, toolResult("2026-08-12T03:33:34.000Z", "yield", "Result submitted.", false))
+	if u, err := p.Poll(); err != nil || len(u) != 1 || u[0].Agent.Status != model.StatusDone {
+		t.Fatalf("yield did not complete the agent: %+v, %v", u, err)
+	}
+
+	// Seven minutes later omp tidies the session away. That is the run being
+	// reaped, not the agent working, and it must not put it back on screen.
+	appendLines(t, path, sessionExitLine)
+	updates, err := p.Poll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range updates {
+		if u.Agent.Status != model.StatusDone {
+			t.Fatalf("session_exit reopened a finished agent: status = %q", u.Agent.Status)
+		}
+	}
+
+	// And it stays settled: nothing is left for the idle timer to rediscover.
+	time.Sleep(90 * time.Millisecond)
+	if again, err := p.Poll(); err != nil || len(again) != 0 {
+		t.Fatalf("agent came back after the idle timeout: %+v, %v", again, err)
+	}
+}
+
+func TestSessionExitStillErrorsAnAgentThatNeverYielded(t *testing.T) {
+	root := t.TempDir()
+	dir := sessionDir(t, root, "home-work-abc", "ses-parent")
+	path := subagent(t, dir, "Scout", "ses-child", "scout", "Audit the parser.")
+
+	p := New(root, 0, time.Now().Add(-time.Minute))
+	if _, err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A session killed by a signal never yielded, so this exit *is* the outcome
+	// and still has to be reported.
+	appendLines(t, path,
+		`{"type":"custom","customType":"session_exit","timestamp":"2026-08-12T03:40:34.000Z","data":{"reason":"sigterm","kind":"signal"}}`)
+	updates, err := p.Poll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 1 || updates[0].Agent.Status != model.StatusError {
+		t.Fatalf("signal exit = %+v, want the agent errored", updates)
+	}
+}

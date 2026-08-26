@@ -95,6 +95,29 @@ button:hover { border-color: var(--accent); color: var(--accent); }
 #col-right .pane:first-child { flex: 0 0 var(--row-right); }
 .col .pane:last-child { flex: 1 1 auto; }
 
+/* Zoom fills the grid with one pane. It is deliberately nothing but a display
+   state: the stored column and row proportions are never written to, so
+   retracting comes back to the layout that was there before rather than a
+   reset one. */
+#grid.zoomed .gutter { display: none; }
+#grid.zoomed .pane { display: none; }
+#grid.zoomed .col { flex: 0 0 0; min-width: 0; overflow: hidden; }
+#grid.zoomed .col.zoom-col { flex: 1 1 100%; }
+#grid.zoomed .pane.zoom { display: flex; flex: 1 1 auto; }
+
+/* Transparent until hovered: the header is already dense, and this is a
+   convenience rather than something to advertise. */
+.pane-zoom {
+  margin-left: auto;
+  align-self: center;
+  padding: 0 6px;
+  line-height: 1.5;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.pane-zoom:hover { border-color: var(--accent); color: var(--accent); }
+
 .gutter { background: var(--line); flex: 0 0 var(--gutter); }
 .gutter:hover, .gutter.dragging { background: var(--accent); }
 .gutter.vert { cursor: col-resize; }

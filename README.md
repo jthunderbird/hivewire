@@ -253,10 +253,17 @@ Mouse and keyboard both work, everywhere.
 | focus a pane | click, `1`-`4`, `tab` | — |
 | expand a block | click its header, or `e` for all | click its header |
 | scroll | wheel, `↑↓`/`jk`, `pgup`/`pgdn`, `g`/`G` | wheel |
-| zoom a pane | `z` | — |
+| zoom a pane | `z` | the `⤢` in a pane header |
 | reset layout | `r` | reset layout button |
 | history | — | history button |
 | quit | `q` | — |
+
+Zooming fills the grid with one pane. In the browser it is the `⤢` in that
+pane's header, which becomes `⤡` to come back — every pane has one, including an
+idle one, so a slot whose agent goes away while zoomed still has a way out.
+Retracting restores the layout that was on screen rather than resetting it,
+because zoom only ever changes what is displayed and never writes the stored
+proportions.
 
 Pane proportions persist: `~/.local/state/hivewire/layout.json` for the TUI,
 `localStorage` for the browser. The TUI status bar shows the web UI's URL
@@ -317,6 +324,14 @@ error rather than ending on it, and any of them can go quiet for longer than
 transcript starts arriving again, hivewire puts it back to LIVE and drops
 whatever completion record settled it. Otherwise the events stream into a grey
 pane and the colour lies.
+
+What counts as "arriving again" is the *content* of what was written, never the
+fact that bytes appeared. Harnesses keep writing bookkeeping into the same file
+long after a run is over — omp appends a `session_exit` when it reaps a yielded
+session exactly seven minutes later, and both Codex and Claude Code emit record
+types that parse to nothing. Reading any of those as activity would put a
+finished agent back on screen for a full `idle_done_sec`, which is a worse lie
+than the one this fixes.
 
 ## Status is the whole panel
 

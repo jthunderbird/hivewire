@@ -31,6 +31,7 @@ class El {
     this.dataset = {};
     this._text = '';
     this.listeners = {};
+    this.attrs = {};
     this.style = { setProperty() {} };
     this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0;
   }
@@ -65,6 +66,10 @@ class El {
     next.parentNode = this.parentNode;
   }
   addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  // Attributes are only ever set, never read back, so recording them is enough.
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k]; }
+  click() { for (const fn of this.listeners.click || []) fn({}); }
   removeEventListener() {}
   setPointerCapture() {}
   getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 }; }
@@ -136,13 +141,15 @@ const viewer = { hidden: false, focused: true };
 // without any audio hardware.
 const dings = [];
 
+const cssVars = [];
+
 const document = {
   get title() { return titleValue; },
   set title(v) { titleValue = String(v); titleWrites++; },
   get hidden() { return viewer.hidden; },
   hasFocus: () => viewer.focused,
   addEventListener() {},
-  documentElement: { style: { setProperty() {} } },
+  documentElement: { style: { setProperty: (k, v) => { cssVars.push([k, v]); } } },
   getElementById: (id) => byId[id] || null,
   createElement: (t) => new El(t),
   createTextNode: (s) => { const n = new El('#text'); n.textContent = String(s); return n; },
@@ -155,6 +162,7 @@ class EventSource { constructor() { sse = this; } }
 
 // The ding cooldown is measured against Date.now(). A whole test file runs well
 // inside one cooldown window, so the page is given a clock the checks can move.
+const stored = [];
 let clockSkew = 0;
 class FakeDate extends Date {
   static now() { return Date.now() + clockSkew; }
@@ -199,7 +207,11 @@ class AudioContext {
 
 const globals = {
   document, EventSource, AudioContext, Date: FakeDate, window: { AudioContext },
-  localStorage: { getItem: () => null, setItem() {} },
+  localStorage: {
+    getItem: () => null,
+    // Recorded rather than discarded: zoom must never write the layout back.
+    setItem: (k, v) => { stored.push([k, v]); },
+  },
   setInterval: () => 0, clearTimeout: () => {}, setTimeout: () => 0,
   // /api/config is the only fetch the page makes at startup; rejecting it makes
   // the notify default fall back to off, which each test then sets explicitly.
@@ -211,11 +223,12 @@ const src = fs.readFileSync(path.join(__dirname, '..', 'assets', 'app.js'), 'utf
 const names = Object.keys(globals);
 // app.js is a plain script, so it is evaluated with the globals it expects
 // injected as parameters, and its internals handed back for assertions.
-const fn = new Function(...names, src + '\n;return {state, panes, PANE_COUNT, MAX_EVENTS, renderPane, tabTitle, setNotifyMode, DING_COOLDOWN_MS};');
+const fn = new Function(...names, src + '\n;return {state, panes, PANE_COUNT, MAX_EVENTS, renderPane, tabTitle, setNotifyMode, DING_COOLDOWN_MS, toggleZoom};');
 const app = fn(...names.map((n) => globals[n]));
 
 module.exports = {
   app, document, root, viewer, dings,
   titleWrites: () => titleWrites,
+  stored, cssVars,
   advanceClock: (ms) => { clockSkew += ms; },
   send: (frame) => sse.onmessage({ data: JSON.stringify(frame) }) };

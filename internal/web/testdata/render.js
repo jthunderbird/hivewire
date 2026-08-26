@@ -1,7 +1,7 @@
 // Checks that the web UI updates panes in place, folds oversized bodies, and
 // bounds its own buffers. Run by render_js_test.go via `node`.
 'use strict';
-const { app, document, send, titleWrites, viewer, dings, advanceClock } = require('./dom');
+const { app, document, send, titleWrites, viewer, dings, advanceClock, stored, cssVars } = require('./dom');
 
 let failures = 0;
 const check = (name, cond, detail) => {
@@ -239,6 +239,72 @@ app.setNotifyMode('nonsense', false);
 check('an unknown mode falls back to off',
   segs().find((b) => b.className.includes('on')).dataset.mode === 'off',
   segs().map((b) => b.dataset.mode + (b.className.includes('on') ? '*' : '')).join(' '));
+
+console.log('\n== zoom ==');
+
+send({
+  type: 'snapshot',
+  agents: [agent({ id: 'omp:z1', status: 'live' }), agent({ id: 'omp:z2', status: 'done' })],
+  slots: ['omp:z1', 'omp:z2', '', ''], pending: [], buffers: {},
+});
+
+const grid = () => document.getElementById('grid');
+const pane = (i) => document.querySelector(`.pane[data-slot="${i}"]`);
+const zoomBtn = (i) => pane(i).querySelector('.pane-zoom');
+
+check('every pane has a zoom button, idle ones included',
+  document.querySelectorAll('.pane-zoom').length === 4,
+  String(document.querySelectorAll('.pane-zoom').length));
+check('it starts as the expand symbol',
+  zoomBtn(0).textContent === '⤢', zoomBtn(0).textContent);
+
+// The layout is the thing retract must not disturb, so snapshot what has been
+// written to it before touching zoom at all.
+const layoutWrites = stored.filter((kv) => kv[0] === 'hivewire.layout').length;
+const varWrites = cssVars.length;
+
+zoomBtn(1).click();
+check('clicking expands that pane', pane(1).className.includes('zoom'), pane(1).className);
+check('the grid enters the zoomed state', grid().className.includes('zoomed'), grid().className);
+check('its column is the one that fills', pane(1).parentNode.className.includes('zoom-col'),
+  pane(1).parentNode.className);
+check('the other column is not marked',
+  !pane(2).parentNode.className.includes('zoom-col'), pane(2).parentNode.className);
+check('the sibling sharing its column is not marked as the zoomed pane',
+  !pane(0).className.includes('zoom'), pane(0).className);
+check('the symbol becomes retract', zoomBtn(1).textContent === '⤡', zoomBtn(1).textContent);
+check('the title tells you what it will do',
+  zoomBtn(1).getAttribute('aria-label').includes('previous layout'),
+  zoomBtn(1).getAttribute('aria-label'));
+
+// A slot whose agent goes away while zoomed must keep its way out.
+send({ type: 'slots', slots: ['omp:z1', '', '', ''], pending: [] });
+check('an emptied zoomed pane still has a button to escape with',
+  zoomBtn(1) !== null && zoomBtn(1).textContent === '⤡',
+  zoomBtn(1) ? zoomBtn(1).textContent : 'gone');
+
+zoomBtn(1).click();
+check('clicking again retracts', !grid().className.includes('zoomed'), grid().className);
+check('no pane is left marked',
+  document.querySelectorAll('.pane').filter((p) => p.className.includes('zoom')).length === 0);
+check('no column is left marked',
+  document.querySelectorAll('.col').filter((c) => c.className.includes('zoom-col')).length === 0);
+
+// The point of the whole design: zoom is a display state, so retracting comes
+// back to the layout that was there rather than a reset one.
+check('zoom never wrote the stored layout',
+  stored.filter((kv) => kv[0] === 'hivewire.layout').length === layoutWrites,
+  `${stored.filter((kv) => kv[0] === 'hivewire.layout').length - layoutWrites} writes`);
+check('zoom never touched the column or row proportions',
+  cssVars.length === varWrites, `${cssVars.length - varWrites} property writes`);
+
+// Zooming a second pane while one is already zoomed swaps rather than stacks.
+zoomBtn(0).click();
+zoomBtn(0) && app.toggleZoom(2);
+check('only one pane is ever zoomed',
+  document.querySelectorAll('.pane').filter((p) => p.className.includes('zoom')).length === 1,
+  String(document.querySelectorAll('.pane').filter((p) => p.className.includes('zoom')).length));
+app.toggleZoom(2);
 
 console.log('\n== pane count follows the markup ==');
 check('PANE_COUNT is 4', app.PANE_COUNT === 4, String(app.PANE_COUNT));

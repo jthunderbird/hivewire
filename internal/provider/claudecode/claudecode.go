@@ -132,22 +132,22 @@ func (p *Provider) Poll() ([]provider.Update, error) {
 			continue
 		}
 		var events []model.Event
-		if len(lines) > 0 {
-			// Before parsing, so a batch that carries the completion is not read
-			// as activity following it. The parent's record of how this agent
-			// ended goes with it: a background agent is notified every time it
-			// stops, so a stale notification would re-settle it next tick.
-			if ev := provider.Wake(&at.agent, &at.finished); ev != nil {
-				if pt, ok := p.parents[at.parent]; ok {
-					delete(pt.done, at.agent.NativeID)
-					delete(pt.results, at.meta.ToolUseID)
-				}
-				events = append(events, *ev)
-				at.dirty = true
-			}
-		}
+		statusBefore := at.agent.Status
 		for _, line := range lines {
 			events = append(events, at.parse(line)...)
+		}
+		// Decided after parsing, on what the batch turned out to mean: several
+		// record types here parse to nothing, and an empty batch is not an agent
+		// working. The parent's record of how this agent ended goes with a real
+		// wake — a background agent is notified every time it stops, so a stale
+		// notification would re-settle it next tick.
+		if ev := provider.Wake(&at.agent, &at.finished, statusBefore, events); ev != nil {
+			if pt, ok := p.parents[at.parent]; ok {
+				delete(pt.done, at.agent.NativeID)
+				delete(pt.results, at.meta.ToolUseID)
+			}
+			events = append([]model.Event{*ev}, events...)
+			at.dirty = true
 		}
 		if len(lines) > 0 {
 			at.lastSeen = time.Now()

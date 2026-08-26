@@ -135,7 +135,10 @@ func (p *Provider) Poll() ([]provider.Update, error) {
 		// a previous omp run says "running" forever, and only real output
 		// proves otherwise.
 		if !dt.agent.Backlog && !dt.gone && statusFor(dt.state, dt.exit) == model.StatusLive {
-			if ev := provider.Wake(&dt.agent, &dt.finished); ev != nil {
+			// The state file is the evidence here rather than any output, so the
+			// batch handed to Wake says so directly.
+			running := []model.Event{{Kind: model.EvToolResult}}
+			if ev := provider.Wake(&dt.agent, &dt.finished, dt.agent.Status, running); ev != nil {
 				events = append(events, *ev)
 				dt.dirty = true
 			}
@@ -146,19 +149,20 @@ func (p *Provider) Poll() ([]provider.Update, error) {
 			continue
 		}
 		if len(lines) > 0 {
-			// Before the output becomes an event: a daemon omp restarted is
-			// running again, whatever its last recorded state said.
-			if ev := provider.Wake(&dt.agent, &dt.finished); ev != nil {
-				events = append(events, *ev)
-				dt.dirty = true
-			}
 			body := joinLines(lines)
-			events = append(events, model.Event{
+			output := model.Event{
 				Kind:   model.EvToolResult,
 				Header: provider.FirstLine(body, 160),
 				Body:   body,
 				Lines:  provider.CountLines(body),
-			})
+			}
+			// A daemon writing to its log is running again, whatever its last
+			// recorded state said — a restart rewrites the file from the top.
+			if ev := provider.Wake(&dt.agent, &dt.finished, dt.agent.Status, []model.Event{output}); ev != nil {
+				events = append(events, *ev)
+				dt.dirty = true
+			}
+			events = append(events, output)
 			dt.agent.Updated = time.Now()
 			dt.dirty = true
 		}

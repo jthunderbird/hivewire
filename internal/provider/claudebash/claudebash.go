@@ -162,24 +162,29 @@ func (p *Provider) Poll() ([]provider.Update, error) {
 			continue
 		}
 		if len(lines) > 0 {
-			// Before the output is turned into an event, so a task that resumed
-			// writing is live again. Its notification goes with it: Claude Code
-			// fires one every time a task stops, not only when it is finished
-			// for good, so a stale one would re-settle it next tick.
-			if ev := provider.Wake(&tt.agent, &tt.finished); ev != nil {
-				delete(p.notified, tt.agent.NativeID)
-				tt.killed = false
-				events = append(events, *ev)
-				tt.dirty = true
-			}
+			tt.killed = endsKilled(lines)
 			body := joinLines(lines)
-			events = append(events, model.Event{
+			output := model.Event{
 				Kind:   model.EvToolResult,
 				Header: provider.FirstLine(body, 160),
 				Body:   body,
 				Lines:  provider.CountLines(body),
-			})
-			tt.killed = endsKilled(lines)
+			}
+			// A batch whose last word is the harness stopping the task is a
+			// teardown record, not the task working, so it must not reopen one
+			// that had already settled. Anything else is real output: the task
+			// is alive again, and the notification that settled it describes a
+			// stop that is over — Claude Code fires one every time a task stops,
+			// not only when it is finished for good.
+			var woke []model.Event
+			if !tt.killed {
+				if ev := provider.Wake(&tt.agent, &tt.finished, tt.agent.Status, []model.Event{output}); ev != nil {
+					delete(p.notified, tt.agent.NativeID)
+					woke = append(woke, *ev)
+				}
+			}
+			events = append(events, woke...)
+			events = append(events, output)
 			tt.lastSeen = time.Now()
 			tt.agent.Updated = tt.lastSeen
 			tt.dirty = true

@@ -27,35 +27,42 @@ type Provider interface {
 	Poll() ([]Update, error)
 }
 
-// Wake returns a settled agent to the live state because fresh transcript
-// activity arrived, reporting the status event to emit or nil when the agent
-// was already live.
+// Wake returns a settled agent to the live state because the transcript just
+// parsed shows it working again, reporting the status event to emit or nil when
+// it should stay as it is.
 //
-// Every provider needs this, for two reasons.
+// A run hivewire has settled can start again. A subagent that yielded may be
+// resumed by its parent, a background task notifies each time it stops rather
+// than only when it is finished for good, and a transient stream error is
+// retried rather than fatal. A transcript whose mtime predated startup is also
+// discovered as backlog, which denies it a pane — the usual case when hivewire
+// is launched while agents are already working, since a file last written
+// during a long tool call looks exactly like history.
 //
-// A run hivewire has already settled can start again. A subagent that yielded
-// may be resumed by its parent, a background task notifies each time it stops
-// rather than only when it is finished for good, and a transient stream error
-// is retried rather than fatal. Without a way back, the agent's own transcript
-// keeps arriving into a pane that says DONE — the events stream, the colour
-// lies.
+// What counts as "working again" is the batch's *content*, never the mere fact
+// that bytes arrived. Harnesses write bookkeeping into the same file long after
+// a run is over: omp appends a session_exit when it reaps a yielded session
+// seven minutes later, and both Codex and Claude Code emit record types that
+// parse to nothing at all. Treating any of those as activity resurrects a
+// finished agent into a green pane that then sits there for the whole idle
+// timeout, which is worse than the staleness this exists to fix.
 //
-// And a transcript whose mtime predated startup is discovered as backlog,
-// which denies it a pane entirely. That is the common case when hivewire is
-// launched while agents are already working: the file was last written a few
-// seconds ago, during a long tool call, so it looks like history. The first
-// line written after startup is proof that it is not.
+// statusBefore is the agent's status before the batch was parsed. When parsing
+// has moved it, the batch decided how the run ended and reopening it would
+// throw that away.
 //
-// Callers must invoke this *before* parsing the batch. A batch that itself
-// contains the completion would otherwise be read as activity following it,
-// flipping a genuinely finished agent back to live every tick.
-//
-// The caller is also responsible for dropping whatever completion record made
-// it settle — a parent's tool_result, a task-notification, a settled hub job —
+// The caller is responsible for dropping whatever completion record settled the
+// agent — a parent's tool_result, a task-notification, a settled hub job —
 // since those live outside the agent and would re-settle it on the next tick.
-func Wake(a *model.Agent, finished *bool) *model.Event {
+func Wake(a *model.Agent, finished *bool, statusBefore model.Status, events []model.Event) *model.Event {
 	if !*finished && !a.Backlog && a.Status == model.StatusLive {
-		return nil
+		return nil // already live; nothing to reopen
+	}
+	if a.Status != statusBefore {
+		return nil // this batch ended the run itself
+	}
+	if !hasWork(events) {
+		return nil // teardown or padding, not the agent doing something
 	}
 	*finished = false
 	a.Backlog = false
@@ -66,6 +73,19 @@ func Wake(a *model.Agent, finished *bool) *model.Event {
 		Kind:   model.EvStatus,
 		Header: "agent live",
 	}
+}
+
+// hasWork reports whether these events show the agent doing something, as
+// opposed to hivewire's own bookkeeping about it. Status and notice entries are
+// hivewire talking; everything else came from the run.
+func hasWork(events []model.Event) bool {
+	for _, e := range events {
+		switch e.Kind {
+		case model.EvText, model.EvReasoning, model.EvToolUse, model.EvToolResult, model.EvUser:
+			return true
+		}
+	}
+	return false
 }
 
 // overflowRe matches the marker Claude Code writes when it truncates a tool

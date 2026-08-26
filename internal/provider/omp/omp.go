@@ -109,21 +109,22 @@ func (p *Provider) Poll() ([]provider.Update, error) {
 			continue
 		}
 		var events []model.Event
-		if len(lines) > 0 {
-			// Before parsing, so a batch that carries the yield is not read as
-			// activity following it. The parent's settled job goes with it: an
-			// agent that is writing again is not the finished job that record
-			// describes, and leaving it would re-settle the agent next tick.
-			if ev := provider.Wake(&at.agent, &at.finished); ev != nil {
-				if pt, ok := p.parents[at.parent]; ok {
-					delete(pt.jobs, at.jobID)
-				}
-				events = append(events, *ev)
-				at.dirty = true
-			}
-		}
+		statusBefore := at.agent.Status
 		for _, line := range lines {
 			events = append(events, at.parse(line)...)
+		}
+		// Decided after parsing, on what the batch turned out to mean. omp
+		// appends a session_exit when it reaps a yielded session minutes later;
+		// that is the run being tidied away, not the agent working, and reading
+		// it as activity would put a finished agent back on screen. When the
+		// agent really has resumed, the parent's settled job describes a run
+		// that is over and would otherwise re-settle it next tick.
+		if ev := provider.Wake(&at.agent, &at.finished, statusBefore, events); ev != nil {
+			if pt, ok := p.parents[at.parent]; ok {
+				delete(pt.jobs, at.jobID)
+			}
+			events = append([]model.Event{*ev}, events...)
+			at.dirty = true
 		}
 		if len(lines) > 0 {
 			at.lastSeen = time.Now()
