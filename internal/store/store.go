@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jtaylor/hivewire/internal/model"
+	"github.com/jthunderbird/hivewire/internal/model"
 )
 
 // Record is one indexed agent run.

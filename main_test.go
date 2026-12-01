@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jtaylor/hivewire/internal/config"
+	"github.com/jthunderbird/hivewire/internal/config"
 )
 
 func TestProvidersForCoversEverySupportedCLI(t *testing.T) {

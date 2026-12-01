@@ -33,10 +33,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jtaylor/hivewire/internal/model"
-	"github.com/jtaylor/hivewire/internal/provider"
-	"github.com/jtaylor/hivewire/internal/provider/omp"
-	"github.com/jtaylor/hivewire/internal/tailer"
+	"github.com/jthunderbird/hivewire/internal/model"
+	"github.com/jthunderbird/hivewire/internal/provider"
+	"github.com/jthunderbird/hivewire/internal/provider/omp"
+	"github.com/jthunderbird/hivewire/internal/tailer"
 )
 
 // Name is the provider identifier used in agent IDs and the UI.

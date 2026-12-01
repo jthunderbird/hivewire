@@ -1,4 +1,4 @@
-module github.com/jtaylor/hivewire
+module github.com/jthunderbird/hivewire
 
 go 1.26.5
 

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jtaylor/hivewire/internal/model"
-	"github.com/jtaylor/hivewire/internal/provider"
+	"github.com/jthunderbird/hivewire/internal/model"
+	"github.com/jthunderbird/hivewire/internal/provider"
 )
 
 const (

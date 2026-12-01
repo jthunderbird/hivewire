@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jtaylor/hivewire/internal/model"
+	"github.com/jthunderbird/hivewire/internal/model"
 )
 
 // Update carries whatever a provider learned during one Poll: an agent upsert,

@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jtaylor/hivewire/internal/model"
+	"github.com/jthunderbird/hivewire/internal/model"
 )
 
 // Replay rebuilds one indexed child session's full stream from the database,

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jtaylor/hivewire/internal/model"
+	"github.com/jthunderbird/hivewire/internal/model"
 )
 
 func seeded(t *testing.T) *Store {

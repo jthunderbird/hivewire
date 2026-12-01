@@ -245,7 +245,7 @@ function initNotify() {
   }
   // No choice of their own yet, so start from whatever hivewire was launched
   // with. Their first click on the control overrides it from then on.
-  fetch('/api/config')
+  fetch('api/config')
     .then((r) => r.json())
     .then((c) => setNotifyMode(c.notify, false))
     .catch(() => setNotifyMode('off', false));
@@ -386,6 +386,44 @@ const PANE_COUNT = document.querySelectorAll('.pane').length;
 // already on screen.
 const panes = new Map(); // slot -> {id, count, head, body, pane}
 
+// ?session=<id> narrows the grid to one Claude Code session's agents (an app that
+// embeds hivewire next to that session uses it). Without it the server's own slot
+// assignment is shown, exactly as before.
+const SESSION = new URLSearchParams(typeof location === 'undefined' ? '' : location.search).get('session') || '';
+const ownSlots = [];
+
+// sessionOf walks an agent's parent chain up to the session that started it.
+function sessionOf(a) {
+  let cur = a;
+  for (let i = 0; i < 16 && cur; i++) {
+    if (!cur.parent) return cur.nativeId;
+    const p = state.agents.get((cur.parentProvider || cur.provider) + ':' + cur.parent);
+    if (!p) return cur.parent;
+    cur = p;
+  }
+  return '';
+}
+
+// slotIds is the agent shown in each pane. With a session filter the panes are
+// filled locally: an agent keeps its pane while it exists, empty panes take the
+// newest agents, and a finished agent gives its pane up to a live one waiting.
+function slotIds() {
+  if (!SESSION) return state.slots;
+  const mine = [...state.agents.values()].filter((a) => sessionOf(a) === SESSION);
+  const ids = new Set(mine.map((a) => a.id));
+  for (let i = 0; i < PANE_COUNT; i++) if (ownSlots[i] && !ids.has(ownSlots[i])) ownSlots[i] = null;
+  const placed = new Set(ownSlots.filter(Boolean));
+  const rank = mine
+    .filter((a) => !placed.has(a.id))
+    .sort((a, b) => (b.status === 'live') - (a.status === 'live') || new Date(b.updated) - new Date(a.updated));
+  for (let i = 0; i < PANE_COUNT; i++) if (!ownSlots[i] && rank.length) ownSlots[i] = rank.shift().id;
+  for (let i = 0; i < PANE_COUNT && rank.length && rank[0].status === 'live'; i++) {
+    const cur = state.agents.get(ownSlots[i]);
+    if (cur && cur.status !== 'live') ownSlots[i] = rank.shift().id;
+  }
+  return Array.from({ length: PANE_COUNT }, (_, i) => ownSlots[i] || null);
+}
+
 // tabTitle names the browser tab after how many agents are running. It is the
 // only part of hivewire visible when its window is not, so a glance at the tab
 // strip answers "is anything still working?" without switching to it.
@@ -447,7 +485,8 @@ function zoomButton(slotIdx) {
 }
 
 function renderBar() {
-  const agents = [...state.agents.values()];
+  let agents = [...state.agents.values()];
+  if (SESSION) agents = agents.filter((a) => sessionOf(a) === SESSION);
   const live = agents.filter((a) => a.status === 'live').length;
   document.getElementById('counts').textContent =
     `${live} live · ${agents.length} seen`;
@@ -459,7 +498,7 @@ function renderBar() {
   if (document.title !== title) document.title = title;
 
   const p = document.getElementById('pending');
-  if (state.pending.length) {
+  if (state.pending.length && !SESSION) {
     p.classList.remove('hidden');
     p.textContent = `${state.pending.length} waiting for a slot`;
   } else {
@@ -532,7 +571,7 @@ function syncBody(view, id) {
 function renderPane(slotIdx) {
   const pane = document.querySelector(`.pane[data-slot="${slotIdx}"]`);
   if (!pane) return;
-  const id = state.slots[slotIdx];
+  const id = slotIds()[slotIdx];
   const agent = id ? state.agents.get(id) : null;
 
   let view = panes.get(slotIdx);
@@ -553,7 +592,7 @@ function renderPane(slotIdx) {
   fillHead(view.head, agent, slotIdx);
   if (!agent) {
     view.body.innerHTML = '';
-    view.body.appendChild(el('div', 'pane-empty', 'waiting for a subagent…'));
+    view.body.appendChild(el('div', 'pane-empty', SESSION ? 'no subagents from this session yet…' : 'waiting for a subagent…'));
     view.count = 0;
     return;
   }
@@ -604,7 +643,7 @@ function renderEvent(e) {
       btn.disabled = true;
       btn.textContent = 'loading…';
       try {
-        const r = await fetch('/api/overflow?path=' + encodeURIComponent(e.overflow.path));
+        const r = await fetch('api/overflow?path=' + encodeURIComponent(e.overflow.path));
         const text = await r.text();
         const pre = el('pre', 'body');
         setBody(pre, text);
@@ -646,7 +685,7 @@ function renderAll() {
 
 function connect() {
   const conn = document.getElementById('conn');
-  const es = new EventSource('/api/stream');
+  const es = new EventSource('api/stream');
 
   es.onopen = () => {
     conn.textContent = 'live';
@@ -687,8 +726,11 @@ function connect() {
             (!prev || prev.status !== 'live')) {
           maybeDing();
         }
-        renderBar();
-        paintAgent(f.agent.id);
+        if (SESSION) renderAll(); // a new agent of this session may claim a pane
+        else {
+          renderBar();
+          paintAgent(f.agent.id);
+        }
         break;
       }
       case 'events': {
@@ -723,7 +765,7 @@ function trimBuffer(id) {
 
 function paintAgent(id) {
   const dropped = trimBuffer(id);
-  const idx = state.slots.indexOf(id);
+  const idx = slotIds().indexOf(id);
   if (idx < 0) return;
 
   // Dropping from the front of the buffer has to drop the same nodes from the
@@ -756,7 +798,7 @@ async function loadHistory(append) {
     list.innerHTML = '';
   }
 
-  const url = `/api/history?limit=${PAGE}&offset=${history.offset}&q=${encodeURIComponent(history.q)}`;
+  const url = `api/history?limit=${PAGE}&offset=${history.offset}&q=${encodeURIComponent(history.q)}`;
   const data = await (await fetch(url)).json();
   history.total = data.total;
 
@@ -786,7 +828,7 @@ function historyRow(r) {
     li.classList.add('sel');
     const replay = document.getElementById('replay');
     replay.innerHTML = '<div class="muted">replaying…</div>';
-    const res = await fetch('/api/replay?id=' + encodeURIComponent(r.id));
+    const res = await fetch('api/replay?id=' + encodeURIComponent(r.id));
     if (!res.ok) {
       replay.innerHTML = '<div class="muted">replay failed: ' + (await res.text()) + '</div>';
       return;

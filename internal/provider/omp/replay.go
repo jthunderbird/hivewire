@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jtaylor/hivewire/internal/model"
-	"github.com/jtaylor/hivewire/internal/tailer"
+	"github.com/jthunderbird/hivewire/internal/model"
+	"github.com/jthunderbird/hivewire/internal/tailer"
 )
 
 // Replay reads a finished subagent transcript from disk and rebuilds its full

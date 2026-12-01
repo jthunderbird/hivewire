@@ -19,15 +19,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jtaylor/hivewire/internal/hub"
-	"github.com/jtaylor/hivewire/internal/model"
-	"github.com/jtaylor/hivewire/internal/provider/claudebash"
-	"github.com/jtaylor/hivewire/internal/provider/claudecode"
-	"github.com/jtaylor/hivewire/internal/provider/codex"
-	"github.com/jtaylor/hivewire/internal/provider/omp"
-	"github.com/jtaylor/hivewire/internal/provider/ompdaemon"
-	"github.com/jtaylor/hivewire/internal/provider/opencode"
-	"github.com/jtaylor/hivewire/internal/store"
+	"github.com/jthunderbird/hivewire/internal/hub"
+	"github.com/jthunderbird/hivewire/internal/model"
+	"github.com/jthunderbird/hivewire/internal/provider/claudebash"
+	"github.com/jthunderbird/hivewire/internal/provider/claudecode"
+	"github.com/jthunderbird/hivewire/internal/provider/codex"
+	"github.com/jthunderbird/hivewire/internal/provider/omp"
+	"github.com/jthunderbird/hivewire/internal/provider/ompdaemon"
+	"github.com/jthunderbird/hivewire/internal/provider/opencode"
+	"github.com/jthunderbird/hivewire/internal/store"
 )
 
 //go:embed assets

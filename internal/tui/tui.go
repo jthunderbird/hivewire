@@ -19,9 +19,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 
-	"github.com/jtaylor/hivewire/internal/config"
-	"github.com/jtaylor/hivewire/internal/hub"
-	"github.com/jtaylor/hivewire/internal/model"
+	"github.com/jthunderbird/hivewire/internal/config"
+	"github.com/jthunderbird/hivewire/internal/hub"
+	"github.com/jthunderbird/hivewire/internal/model"
 )
 
 // Layout holds the pane proportions, persisted between runs.

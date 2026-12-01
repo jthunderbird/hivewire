@@ -17,18 +17,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/jtaylor/hivewire/internal/config"
-	"github.com/jtaylor/hivewire/internal/hub"
-	"github.com/jtaylor/hivewire/internal/provider"
-	"github.com/jtaylor/hivewire/internal/provider/claudebash"
-	"github.com/jtaylor/hivewire/internal/provider/claudecode"
-	"github.com/jtaylor/hivewire/internal/provider/codex"
-	"github.com/jtaylor/hivewire/internal/provider/omp"
-	"github.com/jtaylor/hivewire/internal/provider/ompdaemon"
-	"github.com/jtaylor/hivewire/internal/provider/opencode"
-	"github.com/jtaylor/hivewire/internal/store"
-	"github.com/jtaylor/hivewire/internal/tui"
-	"github.com/jtaylor/hivewire/internal/web"
+	"github.com/jthunderbird/hivewire/internal/config"
+	"github.com/jthunderbird/hivewire/internal/provider"
+	"github.com/jthunderbird/hivewire/internal/tui"
+	"github.com/jthunderbird/hivewire/service"
 )
 
 func main() {
@@ -72,46 +64,21 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	h := hub.New(cfg.Slots, cfg.BufferBytes)
-	idx, err := store.Open(cfg.IndexPath())
+	svc, err := service.StartConfig(ctx, cfg)
 	if err != nil {
-		log.Printf("history index: %v (starting empty)", err)
+		return err
 	}
-
-	// Transcripts already on disk at launch are indexed as history; only agents
-	// that appear from now on take a live pane.
-	since := time.Now()
-	providers := providersFor(cfg, time.Duration(cfg.IdleDoneSec)*time.Second, since)
-
-	done := make(chan struct{})
-	flushed := make(chan struct{})
-	go func() {
-		defer close(flushed)
-		idx.RunFlusher(done, 5*time.Second)
-	}()
-	// The index is written every few seconds, so returning without waiting for
-	// the last flush loses everything learned since the previous one — which on
-	// a short run is the entire run.
-	defer func() {
-		close(done)
-		<-flushed
-	}()
-	go poll(ctx, providers, h, idx, time.Duration(cfg.PollMS)*time.Millisecond)
+	defer svc.Close()
+	h := svc.Hub
 
 	webURL := ""
 	if cfg.Web {
-		srv := &web.Server{
-			Hub:    h,
-			Store:  idx,
-			Roots:  overflowRoots(cfg),
-			Notify: cfg.Notify,
-		}
 		addr := net.JoinHostPort(cfg.Addr, fmt.Sprint(cfg.Port))
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			return fmt.Errorf("listen %s: %w", addr, err)
 		}
-		httpSrv := &http.Server{Handler: srv.Handler()}
+		httpSrv := &http.Server{Handler: svc.Handler()}
 		go func() {
 			if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 				log.Printf("web server: %v", err)
@@ -164,59 +131,9 @@ func hostForURL(addr string, port int) string {
 	return net.JoinHostPort(host, fmt.Sprint(port))
 }
 
-// providersFor builds the provider set hivewire polls.
+// providersFor and overflowRoots are kept as thin aliases for the tests.
 func providersFor(cfg config.Config, idle time.Duration, since time.Time) []provider.Provider {
-	return []provider.Provider{
-		claudecode.New(cfg.ClaudeRoot, idle, since),
-		codex.New(cfg.CodexRoot, idle, since),
-		opencode.New(cfg.OpenCodeDB, idle, since),
-		omp.New(cfg.OmpRoot, idle, since),
-		// claudebash reads the same projects directory as claudecode — a
-		// background Bash task is discovered from the session/subagent
-		// transcript it was launched in, not a dedicated root of its own.
-		claudebash.New(cfg.ClaudeRoot, idle, since),
-		// ompdaemon has a root of its own, and also reads the sessions
-		// directory to place a daemon's owner in the spawn tree. It takes no
-		// idle timeout: a daemon's state file answers the question directly,
-		// and silence from a dev server means nothing.
-		ompdaemon.New(cfg.OmpDaemons, cfg.OmpRoot, since),
-	}
+	return service.Providers(cfg, idle, since)
 }
 
-// overflowRoots lists the directories the web server may read truncated tool
-// output from. Claude Code and Codex keep those files beside their transcripts,
-// while OpenCode keeps them in a tool-output directory beside its database. Only
-// that directory is allowed, because the database's own directory also holds
-// credentials. omp needs no root at all: it never truncates a tool result to a
-// file, and its data directory holds an auth database.
-func overflowRoots(cfg config.Config) []string {
-	return []string{
-		filepath.Dir(cfg.ClaudeRoot),
-		filepath.Dir(cfg.CodexRoot),
-		filepath.Join(filepath.Dir(cfg.OpenCodeDB), "tool-output"),
-	}
-}
-
-// poll drives every provider on a ticker and feeds the hub.
-func poll(ctx context.Context, providers []provider.Provider, h *hub.Hub, idx *store.Store, every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			for _, p := range providers {
-				updates, err := p.Poll()
-				if err != nil {
-					log.Printf("%s poll: %v", p.Name(), err)
-					continue
-				}
-				for _, u := range updates {
-					h.Apply(u)
-					idx.Upsert(u.Agent)
-				}
-			}
-		}
-	}
-}
+func overflowRoots(cfg config.Config) []string { return service.OverflowRoots(cfg) }

@@ -24,6 +24,20 @@ go build -o hivewire .
 
 Then open `http://<this-host>:8787/` from any machine on the LAN.
 
+Add `?session=<claude session id>` to the URL to see only the subagents and background
+tasks of one Claude Code session.
+
+### Embedding
+
+Other Go programs can run hivewire in-process and serve its UI under any path (the UI
+uses relative URLs). [swarmroom](https://github.com/jthunderbird/swarmroom) does this:
+
+```go
+svc, err := service.Start(ctx, nil) // same flags as the hivewire binary
+mux.Handle("/hivewire/", http.StripPrefix("/hivewire", svc.Handler()))
+defer svc.Close()
+```
+
 New subagents appear automatically. Transcripts that already existed when hivewire
 started are indexed for the history browser but never take a live pane, so launching
 it does not replay everything you have ever run — unless one of them writes another
