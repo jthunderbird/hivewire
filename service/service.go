@@ -21,6 +21,7 @@ import (
 	"github.com/jthunderbird/hivewire/internal/config"
 	"github.com/jthunderbird/hivewire/internal/hub"
 	"github.com/jthunderbird/hivewire/internal/provider"
+	"github.com/jthunderbird/hivewire/internal/provider/agy"
 	"github.com/jthunderbird/hivewire/internal/provider/claudebash"
 	"github.com/jthunderbird/hivewire/internal/provider/claudecode"
 	"github.com/jthunderbird/hivewire/internal/provider/codex"
@@ -112,6 +113,9 @@ func Providers(cfg config.Config, idle time.Duration, since time.Time) []provide
 		// idle timeout: a daemon's state file answers the question directly,
 		// and silence from a dev server means nothing.
 		ompdaemon.New(cfg.OmpDaemons, cfg.OmpRoot, since),
+		// agy's conversation database says which conversations are subagents
+		// and whether each is running, so it needs no idle timeout either.
+		agy.New(cfg.AgyRoot, since),
 	}
 }
 
