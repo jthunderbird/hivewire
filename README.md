@@ -2,8 +2,8 @@
   <img src="internal/web/hivewire-logo.png" alt="hivewire" width="420">
 </p>
 
-Live, raw view of what your **Claude Code**, **Codex**, **OpenCode** and **omp**
-subagents — plus Claude Code's **background Bash tasks** and **omp's daemons** —
+Live, raw view of what your **Claude Code**, **Codex**, **OpenCode**, **omp** and
+**Antigravity** subagents — plus Claude Code's **background Bash tasks** and **omp's daemons** —
 are doing, four panes at a time, in a terminal UI and a LAN-reachable web page,
 from one binary.
 
@@ -124,6 +124,21 @@ it first appears and as a result once it completes. Completion comes from the ne
 message's `finish` and `time.completed`, with the same idle timer as a fallback.
 Because text and reasoning are persisted per completed part rather than per token,
 OpenCode output appears at part boundaries, not character by character.
+
+**Antigravity** (`agy`) lists every conversation in a SQLite database:
+
+```
+~/.gemini/antigravity-cli/conversation_summaries.db                        # conversation_summaries table
+~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl
+```
+
+A subagent is a row with a `parent_conversation_id` (or `nesting_depth` above 0).
+The same row says whether it is working (`status` `CASCADE_RUN_STATUS_RUNNING` or
+`BUSY`, or `not_fully_idle`), so no idle timer is needed; `killed` shows as an error.
+The database is read read-only, every two seconds. Its transcript's schema is not
+documented: steps are read for `source`, `type`, `content`, `thinking` and
+`tool_calls`, every field optional, and a subagent still shows from its row when its
+transcript says nothing.
 
 ### Background work in the other harnesses
 

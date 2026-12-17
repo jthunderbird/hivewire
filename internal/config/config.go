@@ -46,6 +46,7 @@ type Config struct {
 	CodexRoot   string `toml:"codex_root"`
 	OpenCodeDB  string `toml:"opencode_db"`
 	OmpRoot     string `toml:"omp_root"`
+	AgyRoot     string `toml:"agy_root"`
 	OmpDaemons  string `toml:"omp_daemon_root"`
 	StateDir    string `toml:"state_dir"`
 	LogFile     string `toml:"log_file"`
@@ -77,6 +78,7 @@ func Default() Config {
 		CodexRoot:   filepath.Join(home, ".codex", "sessions"),
 		OpenCodeDB:  filepath.Join(openCodeDataDir(home), "opencode.db"),
 		OmpRoot:     filepath.Join(home, ".omp", "agent", "sessions"),
+		AgyRoot:     filepath.Join(home, ".gemini", "antigravity-cli"),
 		OmpDaemons:  filepath.Join(home, ".omp", "run", "daemons"),
 		StateDir:    filepath.Join(home, ".local", "state", "hivewire"),
 		Notify:      NotifyOff,
@@ -134,6 +136,7 @@ func Load(args []string) (Config, error) {
 	fs.StringVar(&cfg.CodexRoot, "codex-root", cfg.CodexRoot, "Codex sessions directory")
 	fs.StringVar(&cfg.OpenCodeDB, "opencode-db", cfg.OpenCodeDB, "OpenCode SQLite database")
 	fs.StringVar(&cfg.OmpRoot, "omp-root", cfg.OmpRoot, "omp sessions directory")
+	fs.StringVar(&cfg.AgyRoot, "agy-root", cfg.AgyRoot, "Antigravity CLI (agy) data directory")
 	fs.StringVar(&cfg.OmpDaemons, "omp-daemon-root", cfg.OmpDaemons, "omp daemons directory")
 	fs.StringVar(&cfg.StateDir, "state-dir", cfg.StateDir, "directory for history index and layout")
 	fs.StringVar(&cfg.LogFile, "log-file", cfg.LogFile, "write logs here instead of stderr (required with --tui)")

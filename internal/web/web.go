@@ -21,6 +21,7 @@ import (
 
 	"github.com/jthunderbird/hivewire/internal/hub"
 	"github.com/jthunderbird/hivewire/internal/model"
+	"github.com/jthunderbird/hivewire/internal/provider/agy"
 	"github.com/jthunderbird/hivewire/internal/provider/claudebash"
 	"github.com/jthunderbird/hivewire/internal/provider/claudecode"
 	"github.com/jthunderbird/hivewire/internal/provider/codex"
@@ -191,6 +192,8 @@ func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
 		a, events, err = codex.Replay(rec.Source)
 	case omp.Name:
 		a, events, err = omp.Replay(rec.Source)
+	case agy.Name:
+		a, events, err = agy.Replay(rec.Source)
 	case ompdaemon.Name:
 		// Source is the daemon's output file; the state file that describes it
 		// sits beside it.
